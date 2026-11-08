@@ -1,58 +1,73 @@
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
-import jwt
+from fastapi import FastAPI, HTTPException, Header
+from typing import Optional
 
 app = FastAPI(
-    title="KeenSafe API Security Lab",
-    description="OWASP API Top 10 zafiyetlerini barındıran test laboratuvarı",
+    title="KeenSafe API Security Lab - REST Services",
+    description="OWASP API Top 10 BOLA & Excessive Data Exposure Senaryoları",
     version="1.0.0"
 )
 
-SECRET_KEY = "keensafe_super_secret_key"
-
-# Sentetik veritabanı simülasyonu (Normalde PostgreSQL'den çekilir)
+# Grup 9 için sentetik veri simülasyonu[cite: 1, 2]
 USERS_DB = {
     1: {
         "id": 1, 
         "username": "admin", 
         "role": "admin", 
-        "email": "admin@keensafe.local", 
-        "password_hash": "$2y$10$adminhashample", 
-        "credit_card": "4532-xxxx-xxxx-1121"
+        "credit_card": "4532-xxxx-xxxx-1121",
+        "password_hash": "$2y$10$adminhash"
     },
     2: {
         "id": 2, 
         "username": "burak", 
         "role": "user", 
-        "email": "burak@keensafe.local", 
-        "password_hash": "$2y$10$burakhashample", 
-        "credit_card": "5412-xxxx-xxxx-9988"
+        "credit_card": "5412-xxxx-xxxx-9988",
+        "password_hash": "$2y$10$burakhash"
     }
 }
 
-class LoginRequest(BaseModel):
-    username: str
-
-@post("/api/v1/auth/login")
-def login(req: LoginRequest):
+# ---------------------------------------------------------
+# POZİTİF TEST: ZAFİYETLİ ENDPOINT[cite: 1, 2]
+# ---------------------------------------------------------
+@app.get("/api/v1/users/{target_id}/vulnerable")
+def get_user_vulnerable(target_id: int):
     """
-    Zafiyetli Kimlik Doğrulama Örneği: Şifre sormadan doğrudan JWT üretir.
+    ZAFİYET 1 (BOLA): İstek atan kullanıcının kim olduğu kontrol edilmiyor. Normal bir kullanıcı 'target_id' değerini 1 yaparak admin'in verilerine erişebilir.
+    ZAFİYET 2 (Excessive Data Exposure): Geri dönen veride şifre hash'i ve kredi kartı gibi hassas bilgiler filtrelenmeden dışarı aktarılıyor.
     """
-    token = jwt.encode({"sub": req.username, "role": "user"}, SECRET_KEY, algorithm="HS256")
-    return {"access_token": token, "token_type": "bearer"}
-
-@app.get("/api/v1/users/{user_id}")
-def get_user_profile(user_id: int):
-    """
-    BOLA (Broken Object Level Authorization) ve Excessive Data Exposure Örneği:
-    Herhangi bir yetki kontrolü yapılmadan (Auth token denetlenmeden) URL'deki ID değiştirilerek 
-    başka bir kullanıcının şifre hash'i ve kredi kartı gibi hassas verilerine erişilebilir.
-    """
-    if user_id not in USERS_DB:
+    if target_id not in USERS_DB:
         raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
     
-    # Veri filtrelemesi yapılmadığı için şifre hash'i ve kart bilgileri dışarı sızar
-    return {
-        "status": "success",
-        "data": USERS_DB[user_id]
+    return {"status": "success", "data": USERS_DB[target_id]}
+
+# ---------------------------------------------------------
+# NEGATİF TEST: GÜVENLİ ENDPOINT[cite: 1, 2]
+# ---------------------------------------------------------
+@app.get("/api/v1/users/{target_id}/secure")
+def get_user_secure(target_id: int, current_user_id: str = Header(..., alias="X-Authorization")):
+    """
+    YAMA 1 (BOLA Fix): Header'dan gelen kimlik (JWT simülasyonu) ile talep edilen hedef ID eşleşiyor mu kontrol edilir.
+    YAMA 2 (Data Fix): Sadece izin verilen güvenli alanlar döndürülür (şifre ve kart gizlenir).
+    """
+    # Basit JWT kimlik çözme simülasyonu (Örn: "Bearer 2" -> 2)
+    try:
+        logged_in_id = int(current_user_id.replace("Bearer ", ""))
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Geçersiz token formatı")
+
+    # BOLA KONTROLÜ: Kişi sadece kendi verisini görebilir
+    if logged_in_id != target_id:
+        raise HTTPException(status_code=403, detail="Bu veriyi görme yetkiniz yok (BOLA Engellendi)")
+
+    if target_id not in USERS_DB:
+        raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
+    
+    user_data = USERS_DB[target_id]
+    
+    # EXCESSIVE DATA EXPOSURE KONTROLÜ: Sadece güvenli veriler döndürülür
+    safe_response = {
+        "id": user_data["id"],
+        "username": user_data["username"],
+        "role": user_data["role"]
     }
+    
+    return {"status": "success", "data": safe_response}
