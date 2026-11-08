@@ -366,3 +366,44 @@ def export_users_secure(current_user_id: str = Header(..., alias="X-Authorizatio
         raise HTTPException(status_code=403, detail="Dışa aktarım işlemi için Admin yetkisi gerektirir.")
         
     return {"status": "success", "data": USERS_DB}
+
+
+# ---------------------------------------------------------
+# POZİTİF TEST (SECURITY MISCONFIG): DETAYLI HATA İFŞASI
+# ---------------------------------------------------------
+@app.get("/api/v1/calc/vulnerable")
+def divide_numbers_vulnerable(a: int, b: int):
+    """
+    ZAFİYET: Hata yönetimi (Error Handling) düzgün yapılmamış. 
+    Sistem çöktüğünde veya matematiksel bir hata (örneğin sıfıra bölme) 
+    oluştuğunda Python'ın ham hata izini (traceback) ve sistem detaylarını dışarıya sızdırır.
+    """
+    try:
+        result = a / b
+        return {"status": "success", "result": result}
+    except Exception as e:
+        # Zafiyet: Ham hata mesajı doğrudan dışarıya veriliyor
+        raise HTTPException(
+            status_code=500, 
+            detail=f"Internal Server Error: {str(e)} | File: /app/main.py, Line: 450, DB_URI: postgresql://admin:secret@db:5432/kns"
+        )
+
+# ---------------------------------------------------------
+# NEGATİF TEST: GÜVENLİ HATA YÖNETİMİ
+# ---------------------------------------------------------
+@app.get("/api/v1/calc/secure")
+def divide_numbers_secure(a: int, b: int):
+    """
+    YAMA: Hatalar yakalanır, hassas sistem bilgileri dışarı sızdırılmaz. 
+    Kullanıcıya sadece standart, güvenli bir hata mesajı gösterilir.
+    """
+    try:
+        result = a / b
+        return {"status": "success", "result": result}
+    except Exception as e:
+        # Güvenli yaklaşım: Gerçek hata sunucuda loglanır, dışarıya generic mesaj verilir
+        # logger.error(f"Hata detayı: {str(e)}") 
+        raise HTTPException(
+            status_code=500, 
+            detail="Sunucu hatası oluştu. Lütfen daha sonra tekrar deneyiniz."
+        )
