@@ -71,3 +71,56 @@ def get_user_secure(target_id: int, current_user_id: str = Header(..., alias="X-
     }
     
     return {"status": "success", "data": safe_response}
+
+# ---------------------------------------------------------
+# POZİTİF TEST (BFLA): ZAFİYETLİ YÖNETİCİ ENDPOINT'İ
+# ---------------------------------------------------------
+
+@app.delete("/api/v1/admin/users/{target_id}/vulnerable")
+def delete_user_vulnerable(target_id: int, current_user_id: str = Header(..., alias="X-Authorization")):
+    """
+    ZAFİYET (BFLA): İstek atan kişinin sisteme giriş yapıp yapmadığına bakılıyor (Authentication var),
+    ancak bu kişinin 'admin' rolüne sahip olup olmadığı kontrol edilmiyor (Authorization yok).
+    Normal bir kullanıcı bu endpoint'i tetikleyip hesap silebilir.
+    """
+    try:
+        logged_in_id = int(current_user_id.replace("Bearer ", ""))
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Geçersiz token formatı")
+        
+    if logged_in_id not in USERS_DB:
+        raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı")
+        
+    if target_id not in USERS_DB:
+        raise HTTPException(status_code=404, detail="Silinecek hedef kullanıcı bulunamadı")
+        
+    # ZAFİYET: Rol kontrolü (if role == 'admin') yapılmadan işlem onaylanıyor
+    return {"status": "success", "message": f"{target_id} ID'li kullanıcı silindi (BFLA tetiklendi!)"}
+
+
+# ---------------------------------------------------------
+# NEGATİF TEST (BFLA FİX): GÜVENLİ YÖNETİCİ ENDPOINT'İ
+# ---------------------------------------------------------
+@app.delete("/api/v1/admin/users/{target_id}/secure")
+def delete_user_secure(target_id: int, current_user_id: str = Header(..., alias="X-Authorization")):
+    """
+    YAMA (BFLA Fix): İstek atan kişinin rolünün 'admin' olup olmadığı açıkça kontrol ediliyor.
+    Normal kullanıcılar 403 Forbidden hatası alır.
+    """
+    try:
+        logged_in_id = int(current_user_id.replace("Bearer ", ""))
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Geçersiz token formatı")
+        
+    if logged_in_id not in USERS_DB:
+        raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı")
+        
+    # BFLA KONTROLÜ: Kullanıcının rolü admin mi?
+    user_role = USERS_DB[logged_in_id].get("role")
+    if user_role != "admin":
+        raise HTTPException(status_code=403, detail="Admin yetkisi gerektirir (BFLA Engellendi)")
+        
+    if target_id not in USERS_DB:
+        raise HTTPException(status_code=404, detail="Silinecek hedef kullanıcı bulunamadı")
+        
+    return {"status": "success", "message": f"{target_id} ID'li kullanıcı güvenli bir şekilde silindi"}
