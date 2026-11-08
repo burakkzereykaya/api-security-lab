@@ -2,6 +2,8 @@ from fastapi import FastAPI, HTTPException, Header,Request
 from pydantic import BaseModel
 from typing import Optional
 import time
+import urllib.request
+from urllib.parse import urlparse
 
 app = FastAPI(
     title="KeenSafe API Security Lab - REST Services",
@@ -266,3 +268,63 @@ def verify_otp_secure(payload: OTPRequest, request: Request):
         return {"status": "success", "message": "Giriş başarılı, token üretildi!"}
         
     raise HTTPException(status_code=401, detail="Hatalı doğrulama kodu")
+
+
+# ---------------------------------------------------------
+# SSRF İÇİN DTO MODELİ
+# ---------------------------------------------------------
+class PictureUploadRequest(BaseModel):
+    image_url: str
+
+# ---------------------------------------------------------
+# POZİTİF TEST (SSRF): ZAFİYETLİ URL ÇAĞIRMA
+# ---------------------------------------------------------
+@app.post("/api/v1/users/{target_id}/picture/vulnerable")
+def update_picture_vulnerable(target_id: int, payload: PictureUploadRequest):
+    """
+    ZAFİYET: Kullanıcıdan gelen URL hiçbir güvenlik veya format 
+    filtresinden geçmeden doğrudan sunucu tarafından çalıştırılır.
+    Saldırgan iç ağdaki servislere (localhost:8000, 169.254.x.x) istek attırabilir.
+    """
+    if target_id not in USERS_DB:
+        raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
+        
+    try:
+        # Zafiyetin kalbi: URL körü körüne açılıyor
+        response = urllib.request.urlopen(payload.image_url, timeout=3)
+        # Testi görebilmemiz için dönen yanıtın ilk 100 karakterini alıyoruz
+        content = response.read().decode('utf-8')[:100] 
+        return {"status": "success", "message": "URL içeriği çekildi", "data_preview": content}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"İstek başarısız: {str(e)}")
+
+# ---------------------------------------------------------
+# NEGATİF TEST (SSRF FIX): GÜVENLİ URL ÇAĞIRMA
+# ---------------------------------------------------------
+@app.post("/api/v1/users/{target_id}/picture/secure")
+def update_picture_secure(target_id: int, payload: PictureUploadRequest):
+    """
+    YAMA: URL ayrıştırılır (parse). Sadece http/https protokollerine 
+    izin verilir ve iç ağ IP'leri/isimleri (localhost, 127.0.0.1 vb.) yasaklanır.
+    """
+    if target_id not in USERS_DB:
+        raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
+        
+    parsed_url = urlparse(payload.image_url)
+    
+    # KONTROL 1: Protokol (Sadece http ve https'e izin ver, file:// engelle)
+    if parsed_url.scheme not in ["http", "https"]:
+        raise HTTPException(status_code=403, detail="Sadece HTTP ve HTTPS protokollerine izin verilmektedir.")
+        
+    # KONTROL 2: SSRF İç Ağ Koruması (Blacklist yaklaşımı)
+    forbidden_hosts = ["localhost", "127.0.0.1", "0.0.0.0", "169.254.169.254"]
+    
+    if parsed_url.hostname in forbidden_hosts:
+        raise HTTPException(status_code=403, detail="SSRF Koruması: İç ağa veya sunucunun kendisine istek atılamaz!")
+
+    try:
+        response = urllib.request.urlopen(payload.image_url, timeout=3)
+        content = response.read().decode('utf-8')[:100]
+        return {"status": "success", "message": "Güvenli URL'den içerik çekildi", "data_preview": content}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"İstek başarısız: {str(e)}")
