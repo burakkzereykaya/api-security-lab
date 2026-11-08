@@ -1,4 +1,5 @@
 from fastapi import FastAPI, HTTPException, Header
+from pydantic import BaseModel
 from typing import Optional
 
 app = FastAPI(
@@ -124,3 +125,74 @@ def delete_user_secure(target_id: int, current_user_id: str = Header(..., alias=
         raise HTTPException(status_code=404, detail="Silinecek hedef kullanıcı bulunamadı")
         
     return {"status": "success", "message": f"{target_id} ID'li kullanıcı güvenli bir şekilde silindi"}
+
+
+# ---------------------------------------------------------
+# DTO (Data Transfer Object) MODELLERİ
+# ---------------------------------------------------------
+class UserUpdateVulnerable(BaseModel):
+    username: Optional[str] = None
+    role: Optional[str] = None  # ZAFİYET: Rol alanı dışarıdan gelen istekle güncellenmeye açık
+
+class UserUpdateSecure(BaseModel):
+    username: Optional[str] = None
+    # YAMA: 'role' alanı Pydantic modeline bilerek eklenmedi. Kullanıcı JSON'da gönderse bile FastAPI bunu yoksayar (Whitelist yaklaşımı).
+
+# ---------------------------------------------------------
+# POZİTİF TEST (MASS ASSIGNMENT): ZAFİYETLİ GÜNCELLEME
+# ---------------------------------------------------------
+@app.put("/api/v1/users/{target_id}/vulnerable")
+def update_user_vulnerable(
+    target_id: int, 
+    user_update: UserUpdateVulnerable, 
+    current_user_id: str = Header(..., alias="X-Authorization")
+):
+    try:
+        logged_in_id = int(current_user_id.replace("Bearer ", ""))
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Geçersiz token formatı")
+
+    # BOLA'yı engelliyoruz ki sadece Mass Assignment zafiyetine odaklanabilelim
+    if logged_in_id != target_id:
+        raise HTTPException(status_code=403, detail="BOLA Engellendi: Sadece kendi profilinizi güncelleyebilirsiniz")
+
+    if target_id not in USERS_DB:
+        raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
+        
+    user = USERS_DB[target_id]
+    
+    # ZAFİYET (Mass Assignment): Kullanıcıdan gelen tüm alanlar körü körüne veritabanına yazılıyor
+    if user_update.username is not None:
+        user["username"] = user_update.username
+    if user_update.role is not None:
+        user["role"] = user_update.role  # Normal bir kullanıcı bu sayede kendini admin yapabilir!
+        
+    return {"status": "success", "message": "Profil güncellendi", "data": user}
+
+# ---------------------------------------------------------
+# NEGATİF TEST (MASS ASSIGNMENT FIX): GÜVENLİ GÜNCELLEME
+# ---------------------------------------------------------
+@app.put("/api/v1/users/{target_id}/secure")
+def update_user_secure(
+    target_id: int, 
+    user_update: UserUpdateSecure, 
+    current_user_id: str = Header(..., alias="X-Authorization")
+):
+    try:
+        logged_in_id = int(current_user_id.replace("Bearer ", ""))
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Geçersiz token formatı")
+
+    if logged_in_id != target_id:
+        raise HTTPException(status_code=403, detail="BOLA Engellendi: Sadece kendi profilinizi güncelleyebilirsiniz")
+
+    if target_id not in USERS_DB:
+        raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
+        
+    user = USERS_DB[target_id]
+    
+    # YAMA: Sadece Pydantic modelinde tanımlı (izin verilen) alanlar işlenir
+    if user_update.username is not None:
+        user["username"] = user_update.username
+        
+    return {"status": "success", "message": "Profil güvenli bir şekilde güncellendi", "data": user}
