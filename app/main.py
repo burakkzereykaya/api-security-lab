@@ -328,3 +328,41 @@ def update_picture_secure(target_id: int, payload: PictureUploadRequest):
         return {"status": "success", "message": "Güvenli URL'den içerik çekildi", "data_preview": content}
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"İstek başarısız: {str(e)}")
+
+
+    # ---------------------------------------------------------
+# POZİTİF TEST (IMPROPER INVENTORY): ZOMBİ / GÖLGE API
+# ---------------------------------------------------------
+@app.get("/api/v0/export/users")
+def export_users_vulnerable():
+    """
+    ZAFİYET: Sistem güncellenmiş (v1'e geçilmiş) ama eski 'v0' 
+    endpoint'i silinmemiş. Üstelik eski versiyonda yetki kontrolü yok!
+    Saldırganlar bu unutulmuş endpoint'i bularak tüm veritabanını indirebilir.
+    """
+    return {
+        "status": "success", 
+        "warning": "DEPRECATED API VERSION", 
+        "data": USERS_DB
+    }
+
+# ---------------------------------------------------------
+# NEGATİF TEST: GÜNCEL VE GÜVENLİ API VERSİYONU
+# ---------------------------------------------------------
+@app.get("/api/v1/export/users/secure")
+def export_users_secure(current_user_id: str = Header(..., alias="X-Authorization")):
+    """
+    YAMA: Doğru ve güncel olan v1 endpoint'i. Hem yayında olan tek sürüm bu olmalı,
+    hem de sadece 'admin' yetkisine sahip kişiler tüm kullanıcıları dışa aktarabilmeli.
+    """
+    try:
+        logged_in_id = int(current_user_id.replace("Bearer ", ""))
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Geçersiz token formatı")
+        
+    user = USERS_DB.get(logged_in_id)
+    
+    if not user or user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Dışa aktarım işlemi için Admin yetkisi gerektirir.")
+        
+    return {"status": "success", "data": USERS_DB}
