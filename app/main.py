@@ -1,6 +1,7 @@
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import FastAPI, HTTPException, Header,Request
 from pydantic import BaseModel
 from typing import Optional
+import time
 
 app = FastAPI(
     title="KeenSafe API Security Lab - REST Services",
@@ -196,3 +197,72 @@ def update_user_secure(
         user["username"] = user_update.username
         
     return {"status": "success", "message": "Profil güvenli bir şekilde güncellendi", "data": user}
+
+
+# ---------------------------------------------------------
+# RATE LIMITING İÇİN SAHTE VERİTABANI VE HAFIZA
+# ---------------------------------------------------------
+# Kullanıcıların doğru OTP (SMS Şifresi) değerleri
+OTP_DB = {
+    "burak@example.com": "1234"
+}
+
+# Hangi IP'nin ne zaman istek attığını tutacağımız basit sözlük
+IP_REQUEST_HISTORY = {}
+
+class OTPRequest(BaseModel):
+    email: str
+    otp: str
+
+# ---------------------------------------------------------
+# POZİTİF TEST: ZAFİYETLİ (RATE LIMIT OLMAYAN) ENDPOINT
+# ---------------------------------------------------------
+@app.post("/api/v1/auth/otp/vulnerable")
+def verify_otp_vulnerable(payload: OTPRequest):
+    """
+    ZAFİYET: Herhangi bir hız sınırı (Rate Limit) yok. 
+    Saldırgan 'otp' alanına 0000'dan 9999'a kadar otomatik script ile 
+    saniyeler içinde binlerce deneme (Brute-Force) yapabilir.
+    """
+    correct_otp = OTP_DB.get(payload.email)
+    
+    if correct_otp == payload.otp:
+        return {"status": "success", "message": "Giriş başarılı, token üretildi!"}
+        
+    raise HTTPException(status_code=401, detail="Hatalı doğrulama kodu")
+
+# ---------------------------------------------------------
+# NEGATİF TEST: GÜVENLİ (RATE LIMIT EKLENMİŞ) ENDPOINT
+# ---------------------------------------------------------
+@app.post("/api/v1/auth/otp/secure")
+def verify_otp_secure(payload: OTPRequest, request: Request):
+    """
+    YAMA: İsteği atan IP adresi takip ediliyor. 1 dakika içinde 
+    3'ten fazla istek atılırsa sistem 429 Too Many Requests fırlatarak kilitleniyor.
+    """
+    client_ip = request.client.host
+    current_time = time.time()
+    
+    # Bu IP'nin geçmiş isteklerini al, yoksa boş liste oluştur
+    history = IP_REQUEST_HISTORY.get(client_ip, [])
+    
+    # 60 saniyeden eski olan (zamanı geçmiş) kayıtları temizle
+    history = [req_time for req_time in history if current_time - req_time < 60]
+    
+    # Eğer son 60 saniyede 3'ten fazla istek atılmışsa engelle
+    if len(history) >= 3:
+        IP_REQUEST_HISTORY[client_ip] = history # Temizlenmiş listeyi kaydet
+        raise HTTPException(status_code=429, detail="Çok fazla deneme yaptınız. Lütfen 1 dakika bekleyin.")
+        
+    # Yeni isteğin zamanını kaydet
+    history.append(current_time)
+    IP_REQUEST_HISTORY[client_ip] = history
+
+    correct_otp = OTP_DB.get(payload.email)
+    
+    if correct_otp == payload.otp:
+        # Başarılı girişte sayacı sıfırlayabiliriz
+        IP_REQUEST_HISTORY[client_ip] = []
+        return {"status": "success", "message": "Giriş başarılı, token üretildi!"}
+        
+    raise HTTPException(status_code=401, detail="Hatalı doğrulama kodu")
