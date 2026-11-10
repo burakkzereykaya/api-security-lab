@@ -47,8 +47,23 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
    - Secure: `GET /api/v1/calc/secure`
    - Description: Suppressing stack traces and internal system details in error handling.
 
+8. **Broken Authentication / JWT Signature Bypass (API2)**
+   - Vulnerable: `GET /api/v1/auth/profile/vulnerable`
+   - Secure: `GET /api/v1/auth/profile/secure`
+   - Description: Exploiting missing signature verification in JWT tokens to escalate privileges, mitigated by strict cryptographic validation.
+
+9. **Path Traversal / Local File Inclusion (LFI)**
+   - Vulnerable: `GET /api/v1/files/download/vulnerable`
+   - Secure: `GET /api/v1/files/download/secure`
+   - Description: Reading sensitive internal files (e.g., /etc/passwd) by manipulating file paths, prevented by basename extraction and directory validation.
+
+10. **Command Injection**
+    - Vulnerable: `GET /api/v1/network/ping/vulnerable`
+    - Secure: `GET /api/v1/network/ping/secure`
+    - Description: Executing arbitrary OS commands via unsanitized inputs, mitigated by strict format validation and safe subprocess execution.
+
 ## How to Run
 
 Start the lab:
 ```bash
-    docker compose up --build
+docker compose up --build

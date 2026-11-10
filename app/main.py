@@ -4,6 +4,11 @@ from typing import Optional
 import time
 import urllib.request
 from urllib.parse import urlparse
+import jwt
+import os
+import subprocess
+import ipaddress
+
 
 app = FastAPI(
     title="KeenSafe API Security Lab - REST Services",
@@ -407,3 +412,175 @@ def divide_numbers_secure(a: int, b: int):
             status_code=500, 
             detail="Sunucu hatası oluştu. Lütfen daha sonra tekrar deneyiniz."
         )
+
+
+# ---------------------------------------------------------
+# BROKEN AUTHENTICATION (JWT) İÇİN GİZLİ ANAHTAR VE TOKEN ÜRETİCİ
+# ---------------------------------------------------------
+SECRET_KEY = "keensafe_super_secret_key"
+
+@app.get("/api/v1/auth/generate_token")
+def generate_test_token(user_id: int, role: str = "user"):
+    """
+    Testleri yapabilmen için sana geçerli bir token üretir.
+    """
+    payload = {"user_id": user_id, "role": role}
+    # Gerçekte bir son kullanma tarihi (exp) olmalı ama test için basit tutuyoruz
+    token = jwt.encode(payload, SECRET_KEY, algorithm="HS256")
+    return {"token": token}
+
+# ---------------------------------------------------------
+# POZİTİF TEST (BROKEN AUTH): İMZA DOĞRULAMASI OLMAYAN ENDPOINT
+# ---------------------------------------------------------
+@app.get("/api/v1/auth/profile/vulnerable")
+def get_profile_vulnerable(authorization: str = Header(..., alias="X-Authorization")):
+    """
+    ZAFİYET: Sistem token'ı çözümlüyor (decode) ancak verify_signature=False 
+    kullanarak kimin imzaladığını kontrol etmiyor. 
+    Saldırgan token'ın payload kısmındaki "role": "user" değerini base64 ile 
+    "admin" yapıp gönderdiğinde sistem bunu geçerli sayar!
+    """
+    try:
+        token = authorization.replace("Bearer ", "")
+        # Zafiyetin kalbi: İmza doğrulaması kapalı!
+        decoded_payload = jwt.decode(token, options={"verify_signature": False})
+        
+        if decoded_payload.get("role") == "admin":
+            return {"status": "success", "message": "Hoş geldin Admin!", "data": decoded_payload}
+            
+        return {"status": "success", "message": "Hoş geldin Kullanıcı", "data": decoded_payload}
+    except Exception as e:
+        raise HTTPException(status_code=401, detail="Geçersiz token formatı")
+
+# ---------------------------------------------------------
+# NEGATİF TEST: GÜVENLİ JWT DOĞRULAMASI
+# ---------------------------------------------------------
+@app.get("/api/v1/auth/profile/secure")
+def get_profile_secure(authorization: str = Header(..., alias="X-Authorization")):
+    """
+    YAMA: Token çözümlenirken SECRET_KEY ve algoritma (HS256) zorunlu tutuluyor.
+    Payload (veri) değiştirilmişse imza bozulacağı için sistem anında 401 fırlatır.
+    """
+    try:
+        token = authorization.replace("Bearer ", "")
+        # Güvenli yaklaşım: Gizli anahtar ile imza doğrulaması yapılıyor
+        decoded_payload = jwt.decode(token, SECRET_KEY, algorithms=["HS256"])
+        
+        if decoded_payload.get("role") == "admin":
+            return {"status": "success", "message": "Hoş geldin Admin!", "data": decoded_payload}
+            
+        return {"status": "success", "message": "Hoş geldin Kullanıcı", "data": decoded_payload}
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token süresi dolmuş")
+    except jwt.InvalidTokenError:
+        # İmza uyuşmazsa veya token manipüle edilmişse buraya düşer
+        raise HTTPException(status_code=401, detail="Geçersiz veya manipüle edilmiş token tespit edildi!")
+
+
+    # ---------------------------------------------------------
+# POZİTİF TEST (LFI / PATH TRAVERSAL): ZAFİYETLİ DOSYA OKUMA
+# ---------------------------------------------------------
+@app.get("/api/v1/files/download/vulnerable")
+def download_file_vulnerable(file_name: str):
+    """
+    ZAFİYET: Kullanıcıdan gelen file_name hiçbir filtrelemeden geçmeden 
+    doğrudan dosya yoluna eklenir. Saldırgan '../' karakterleri 
+    kullanarak üst dizinlere çıkıp sistemdeki hassas dosyaları okuyabilir.
+    """
+    # Senaryo gereği 'documents' isimli bir klasörden belge okuduğumuzu varsayıyoruz
+    base_dir = os.path.join(os.getcwd(), "documents")
+    file_path = os.path.join(base_dir, file_name)
+    
+    try:
+        with open(file_path, "r") as f:
+            content = f.read()
+        return {"status": "success", "file_path": file_path, "content": content[:500]}
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Dosya bulunamadı")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail="Dosya okunamadı")
+
+
+
+# ---------------------------------------------------------
+# NEGATİF TEST: GÜVENLİ DOSYA OKUMA (PATH TRAVERSAL KORUMASI)
+# ---------------------------------------------------------
+@app.get("/api/v1/files/download/secure")
+def download_file_secure(file_name: str):
+    """
+    YAMA: os.path.basename ile dizin geçiş karakterleri ('../') temizlenir.
+    Ayrıca hedeflenen dosya yolunun kesinlikle izin verilen klasör içinde 
+    olduğu kriptografik olmasa da mantıksal olarak doğrulanır.
+    """
+    base_dir = os.path.abspath(os.path.join(os.getcwd(), "documents"))
+    
+    # 1. KORUMA: Sadece dosya adını al (örn: ../../etc/passwd -> passwd olarak kırpılır)
+    safe_file_name = os.path.basename(file_name)
+    target_path = os.path.abspath(os.path.join(base_dir, safe_file_name))
+    
+    # 2. KORUMA: Hedef yolun hala base_dir içinde olduğundan emin ol (Symlink saldırılarına karşı)
+    if not target_path.startswith(base_dir):
+        raise HTTPException(status_code=403, detail="Güvenlik İhlali: Dizin dışına çıkılamaz!")
+        
+    try:
+        with open(target_path, "r") as f:
+            content = f.read()
+        return {"status": "success", "file": safe_file_name, "content": content[:500]}
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Dosya bulunamadı")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Dosya okunamadı")
+
+
+# ---------------------------------------------------------
+# POZİTİF TEST (COMMAND INJECTION): ZAFİYETLİ KOMUT ÇALIŞTIRMA
+# ---------------------------------------------------------
+@app.get("/api/v1/network/ping/vulnerable")
+def ping_device_vulnerable(ip_address: str):
+    """
+    ZAFİYET: Kullanıcı girdisi hiçbir doğrulamadan geçmeden doğrudan 
+    işletim sistemi kabuğuna (shell) gönderilir. Saldırgan ';' veya '&&' 
+    gibi operatörler kullanarak araya kendi komutlarını sıkıştırabilir.
+    """
+    try:
+        # Zafiyetin kalbi: shell=True ve doğrudan string formatlama (f-string)
+        command = f"ping -c 1 {ip_address}"
+        
+        # shell=True tehlikelidir, çünkü stringi doğrudan terminale yazar
+        result = subprocess.check_output(command, shell=True, text=True, stderr=subprocess.STDOUT)
+        
+        return {"status": "success", "command_executed": command, "output": result}
+    except subprocess.CalledProcessError as e:
+        raise HTTPException(status_code=400, detail=f"Ping başarısız veya geçersiz komut: {e.output}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Sunucu hatası oluştu")
+
+# ---------------------------------------------------------
+# NEGATİF TEST: GÜVENLİ KOMUT ÇALIŞTIRMA
+# ---------------------------------------------------------
+@app.get("/api/v1/network/ping/secure")
+def ping_device_secure(ip_address: str):
+    """
+    YAMA: Girdi katı bir şekilde (ipaddress kütüphanesi ile) doğrulanır
+    ve shell=False kullanılarak argümanlar liste formunda (güvenli) verilir.
+    """
+    try:
+        # 1. KORUMA: Girdinin gerçekten bir IPv4 veya IPv6 adresi olup olmadığını doğrula
+        ip_obj = ipaddress.ip_address(ip_address)
+        
+        # 2. KORUMA: shell=False zorunlu! Komutu ve argümanları bir liste olarak ver.
+        # Bu sayede sistem aradaki noktalı virgülleri (;) veya '&&' karakterlerini 
+        # komut ayırıcı olarak değil, sadece 'ping' komutunun sıradan bir argümanı olarak görür.
+        result = subprocess.check_output(
+            ["ping", "-c", "1", str(ip_obj)], 
+            shell=False, 
+            text=True,
+            stderr=subprocess.STDOUT
+        )
+        return {"status": "success", "output": result}
+        
+    except ValueError:
+        # ipaddress kütüphanesi geçersiz format görürse ValueError fırlatır
+        raise HTTPException(status_code=400, detail="Güvenlik İhlali: Geçersiz IP adresi formatı!")
+    except subprocess.CalledProcessError:
+        raise HTTPException(status_code=400, detail="Ping başarısız (Cihaz ulaşılamaz)")    
