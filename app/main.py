@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Header,Request
+from fastapi import FastAPI, HTTPException, Header,Request,Body
 from pydantic import BaseModel
 from typing import Optional
 import time
@@ -8,6 +8,10 @@ import jwt
 import os
 import subprocess
 import ipaddress
+from fastapi.responses import RedirectResponse
+import pickle
+import base64
+import re
 
 
 app = FastAPI(
@@ -33,6 +37,32 @@ USERS_DB = {
         "password_hash": "$2y$10$burakhash"
     }
 }
+
+class ImportDataModel(BaseModel):
+    payload_base64: str
+
+
+# ---------------------------------------------------------
+# YARDIMCI ENDPOINT: CTF TEST PAYLOAD ÜRETİCİ
+# ---------------------------------------------------------
+@app.get("/api/v1/data/helper/generate_payload")
+def generate_pickle_payload():
+    """
+    Sistemin kendi Python versiyonunu kullanarak 'Insecure Deserialization'
+    testi için %100 uyumlu, zararsız bir base64 payload üretir.
+    """
+    import pickle
+    import base64
+    
+    # Zararsız test verimiz
+    payload = {"hacked": True}
+    
+    # Veriyi serileştir ve base64'e çevir
+    pickled_data = pickle.dumps(payload)
+    b64_string = base64.b64encode(pickled_data).decode('utf-8')
+    
+    return {"status": "success", "payload_base64": b64_string}
+
 
 # ---------------------------------------------------------
 # POZİTİF TEST: ZAFİYETLİ ENDPOINT[cite: 1, 2]
@@ -583,4 +613,97 @@ def ping_device_secure(ip_address: str):
         # ipaddress kütüphanesi geçersiz format görürse ValueError fırlatır
         raise HTTPException(status_code=400, detail="Güvenlik İhlali: Geçersiz IP adresi formatı!")
     except subprocess.CalledProcessError:
-        raise HTTPException(status_code=400, detail="Ping başarısız (Cihaz ulaşılamaz)")    
+        raise HTTPException(status_code=400, detail="Ping başarısız (Cihaz ulaşılamaz)")
+
+
+
+    # ---------------------------------------------------------
+# SQL INJECTION (SQLi)
+# ---------------------------------------------------------
+@app.get("/api/v1/search/users/vulnerable")
+def search_users_vulnerable(username: str):
+    # ZAFİYET: Girdi doğrudan SQL sorgusuna string formatlama ile ekleniyor.
+    # Payload: username = "admin' OR '1'='1"
+    query = f"SELECT * FROM users WHERE username = '{username}'"
+    return {"status": "success", "executed_query": query, "message": "Zafiyetli sorgu çalıştırıldı"}
+
+@app.get("/api/v1/search/users/secure")
+def search_users_secure(username: str):
+    # YAMA: Parametrik sorgu (Parameterized Query) kullanılarak SQLi engellenir.
+    query = "SELECT * FROM users WHERE username = %s"
+    return {"status": "success", "executed_query": query, "safe_parameter": username}
+
+# ---------------------------------------------------------
+# INSECURE DESERIALIZATION
+# ---------------------------------------------------------
+@app.post("/api/v1/data/import/vulnerable")
+def import_data_vulnerable(data: ImportDataModel):
+    # ZAFİYET: Güvenilmeyen kaynaktan gelen veri pickle ile deserialize ediliyor.
+    try:
+        decoded_data = base64.b64decode(data.payload_base64)
+        unpickled_data = pickle.loads(decoded_data)
+        return {"status": "success", "imported_data": str(unpickled_data)}
+    except Exception as e:
+        # Hata ayıklamayı kolaylaştırmak için gerçek hatayı ekrana basıyoruz
+        raise HTTPException(status_code=400, detail=f"Veri işlenemedi. Hata detayı: {str(e)}")
+
+@app.post("/api/v1/data/import/secure")
+def import_data_secure(payload: dict = Body(...)):
+    # YAMA: Tehlikeli pickle veya base64 yerine, FastAPI'nin 
+    # güvenli ve standart JSON parse yeteneği (dict/Pydantic) kullanılır.
+    return {"status": "success", "imported_data": payload}
+
+
+# ---------------------------------------------------------
+# BUSINESS LOGIC FLAW (NEGATİF BAKİYE)
+# ---------------------------------------------------------
+@app.post("/api/v1/wallet/transfer/vulnerable")
+def transfer_money_vulnerable(sender_id: int, receiver_id: int, amount: float):
+    # ZAFİYET: Miktarın sıfırdan büyük olup olmadığı (negatif değer) kontrol edilmiyor.
+    return {"status": "success", "message": f"{sender_id} nolu hesaptan {receiver_id} nolu hesaba {amount} birim transfer edildi."}
+
+@app.post("/api/v1/wallet/transfer/secure")
+def transfer_money_secure(sender_id: int, receiver_id: int, amount: float):
+    # YAMA: İş mantığı kuralları katı bir şekilde doğrulanır.
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Transfer miktarı sıfırdan büyük olmalıdır.")
+    return {"status": "success", "message": f"{sender_id} nolu hesaptan {receiver_id} nolu hesaba {amount} birim transfer edildi."}
+
+# ---------------------------------------------------------
+# OPEN REDIRECT
+# ---------------------------------------------------------
+@app.get("/api/v1/auth/redirect/vulnerable")
+def redirect_vulnerable(target_url: str):
+    # ZAFİYET: target_url hiçbir kontrolden geçmeden doğrudan yönlendirme için kullanılıyor.
+    return RedirectResponse(url=target_url)
+
+@app.get("/api/v1/auth/redirect/secure")
+def redirect_secure(target_url: str):
+    # YAMA: Yönlendirilecek URL'nin sadece kendi alan adımızda olduğu doğrulanır.
+    allowed_domains = ["https://keensafe.com", "http://localhost:8000"]
+    if not any(target_url.startswith(domain) for domain in allowed_domains):
+        raise HTTPException(status_code=403, detail="Güvenlik İhlali: Sadece izin verilen alan adlarına yönlendirme yapılabilir.")
+    return RedirectResponse(url=target_url)
+
+# ---------------------------------------------------------
+# REGEX DENIAL OF SERVICE (ReDoS)
+# ---------------------------------------------------------
+@app.post("/api/v1/regex/validate/vulnerable")
+def validate_text_vulnerable(text: str):
+    # ZAFİYET: Aşırı karmaşık ve backtracking'e açık bir Regex kullanılıyor.
+    # Payload olarak çok uzun bir 'a' dizisi ve sonuna '!' gönderilirse sunucu kilitlenir.
+    vulnerable_pattern = re.compile(r"^(a+)+$")
+    if vulnerable_pattern.match(text):
+        return {"status": "success", "message": "Metin geçerli"}
+    return {"status": "error", "message": "Metin geçersiz"}
+
+@app.post("/api/v1/regex/validate/secure")
+def validate_text_secure(text: str):
+    # YAMA: Girdi uzunluğu sınırlandırılır ve basit Regex yapıları kullanılır.
+    if len(text) > 50:
+        raise HTTPException(status_code=400, detail="Girdi çok uzun.")
+    
+    safe_pattern = re.compile(r"^a+$")
+    if safe_pattern.match(text):
+        return {"status": "success", "message": "Metin geçerli"}
+    return {"status": "error", "message": "Metin geçersiz"} 
