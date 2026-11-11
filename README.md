@@ -13,13 +13,13 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 ## Vulnerability Scope & Endpoints
 
 1. **BOLA & Excessive Data Exposure (API1)**
-   - Vulnerable: `/api/v1/users/{target_id}/vulnerable`
-   - Secure: `/api/v1/users/{target_id}/secure`
+   - Vulnerable: `GET /api/v1/users/{target_id}/vulnerable`
+   - Secure: `GET /api/v1/users/{target_id}/secure`
    - Description: Accessing sensitive data and testing object-level authorization flaws without proper checks.
 
 2. **BFLA - Broken Function Level Authorization (API5)**
-   - Vulnerable: `/api/v1/admin/users/{target_id}/vulnerable`
-   - Secure: `/api/v1/admin/users/{target_id}/secure`
+   - Vulnerable: `GET /api/v1/admin/users/{target_id}/vulnerable`
+   - Secure: `GET /api/v1/admin/users/{target_id}/secure`
    - Description: Restricting standard users from accessing administrative functions.
 
 3. **Mass Assignment (API3)**
@@ -61,6 +61,31 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
     - Vulnerable: `GET /api/v1/network/ping/vulnerable`
     - Secure: `GET /api/v1/network/ping/secure`
     - Description: Executing arbitrary OS commands via unsanitized inputs, mitigated by strict format validation and safe subprocess execution.
+
+11. **SQL Injection (SQLi)**
+    - Vulnerable: `GET /api/v1/search/users/vulnerable`
+    - Secure: `GET /api/v1/search/users/secure`
+    - Description: Exploiting unparameterized database queries to manipulate SQL execution, mitigated by using parameterized queries.
+
+12. **Insecure Deserialization**
+    - Vulnerable: `POST /api/v1/data/import/vulnerable`
+    - Secure: `POST /api/v1/data/import/secure`
+    - Description: Processing untrusted serialized objects (pickle/base64) leading to arbitrary execution, prevented by using safe data formats like JSON (Pydantic/Dict). *(Includes a helper endpoint at `/api/v1/data/helper/generate_payload` for robust payload generation).*
+
+13. **Business Logic Flaw**
+    - Vulnerable: `POST /api/v1/wallet/transfer/vulnerable`
+    - Secure: `POST /api/v1/wallet/transfer/secure`
+    - Description: Manipulating application logic by sending negative values to increase wallet balance, mitigated by strict business rule validation.
+
+14. **Open Redirect**
+    - Vulnerable: `GET /api/v1/auth/redirect/vulnerable`
+    - Secure: `GET /api/v1/auth/redirect/secure`
+    - Description: Redirecting users to arbitrary external domains, secured by enforcing a strict whitelist of allowed domains.
+
+15. **Regex Denial of Service (ReDoS)**
+    - Vulnerable: `POST /api/v1/regex/validate/vulnerable`
+    - Secure: `POST /api/v1/regex/validate/secure`
+    - Description: Locking server resources via complex, backtracking regular expressions, prevented by input length limits and optimized regex patterns.
 
 ## How to Run
 
