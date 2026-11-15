@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Header,Request,Body
+from fastapi import FastAPI, HTTPException, Header,Request,Body,File, UploadFile,Body
 from pydantic import BaseModel
 from typing import Optional
 import time
@@ -8,11 +8,16 @@ import jwt
 import os
 import subprocess
 import ipaddress
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse,PlainTextResponse,JSONResponse
 import pickle
 import base64
 import re
-
+from jinja2 import Template
+import asyncio
+import jwt
+import random
+import secrets
+import xml.etree.ElementTree as ET
 
 app = FastAPI(
     title="KeenSafe API Security Lab - REST Services",
@@ -706,4 +711,268 @@ def validate_text_secure(text: str):
     safe_pattern = re.compile(r"^a+$")
     if safe_pattern.match(text):
         return {"status": "success", "message": "Metin geçerli"}
-    return {"status": "error", "message": "Metin geçersiz"} 
+    return {"status": "error", "message": "Metin geçersiz"}
+
+
+# ---------------------------------------------------------
+# 16. SERVER-SIDE TEMPLATE INJECTION (SSTI)
+# ---------------------------------------------------------
+@app.get("/api/v1/template/render/vulnerable")
+def render_template_vulnerable(name: str):
+    # ZAFİYET: Kullanıcı girdisi doğrudan şablon string'ine Python f-string ile ekleniyor.
+    # Payload: name="{{ 7*7 }}"
+    template_string = f"Hello {name}"
+    rendered = Template(template_string).render()
+    return {"status": "success", "rendered_output": rendered}
+
+@app.get("/api/v1/template/render/secure")
+def render_template_secure(name: str):
+    # YAMA: Kullanıcı girdisi şablon kodunun içine doğrudan yazılmaz,
+    # güvenli bir context (bağlam) değişkeni olarak şablona aktarılır.
+    template_string = "Hello {{ username }}"
+    rendered = Template(template_string).render(username=name)
+    return {"status": "success", "rendered_output": rendered}
+
+# Basit bir bellek içi kupon durumu (Simülasyon için)
+coupon_db = {"DISCOUNT2026": {"used": False, "amount": 100}}
+
+# ---------------------------------------------------------
+# 2. RACE CONDITION (YARIŞ DURUMU)
+# ---------------------------------------------------------
+@app.post("/api/v1/coupon/use/vulnerable")
+async def use_coupon_vulnerable(coupon_code: str):
+    # ZAFİYET: Durum kontrolü (if used) ile veritabanı güncellemesi 
+    # arasında atomik (kilitli) bir yapı yok. Aynı anda iki istek gelirse ikisi de onay alabilir.
+    coupon = coupon_db.get(coupon_code)
+    if not coupon:
+        raise HTTPException(status_code=404, detail="Kupon bulunamadı")
+    
+    if coupon["used"]:
+        raise HTTPException(status_code=400, detail="Bu kupon zaten kullanılmış.")
+    
+    # Sunucu tarafında yapay bir gecikme (race window yaratmak için)
+    await asyncio.sleep(0.1)
+    
+    # Durumu güncelle
+    coupon["used"] = True
+    return {"status": "success", "message": "Kupon başarıyla uygulandı", "discount": coupon["amount"]}
+
+# Güvenli versiyon için kilitleme (Lock) mekanizması
+import threading
+coupon_lock = threading.Lock()
+
+@app.post("/api/v1/coupon/use/secure")
+def use_coupon_secure(coupon_code: str):
+    # YAMA: Thread Lock (Kilit) kullanılarak eşzamanlı isteklerin 
+    # aynı anda bu bloğa girmesi engellenir ve sıralı çalıştırılır.
+    with coupon_lock:
+        coupon = coupon_db.get(coupon_code)
+        if not coupon:
+            raise HTTPException(status_code=404, detail="Kupon bulunamadı")
+        
+        if coupon["used"]:
+            raise HTTPException(status_code=400, detail="Bu kupon zaten kullanılmış.")
+        
+        coupon["used"] = True
+        return {"status": "success", "message": "Kupon başarıyla uygulandı", "discount": coupon["amount"]}
+
+
+# ---------------------------------------------------------
+# 3. HTTP PARAMETER POLLUTION (HPP)
+# ---------------------------------------------------------
+@app.get("/api/v1/finance/balance/vulnerable")
+def get_balance_vulnerable(user_id: str):
+    # ZAFİYET: FastAPI/Starlette query parametresinde birden fazla aynı isimde 
+    # değer gelirse list alabilir veya sonuncusunu alabilir. Girdi doğrulanmıyor.
+    # Payload: /api/v1/finance/balance/vulnerable?user_id=1&user_id=2
+    return {"status": "success", "queried_user": user_id, "balance": 1000}
+
+@app.get("/api/v1/finance/balance/secure")
+def get_balance_secure(user_id: str):
+    # YAMA: Parametrenin tekil olduğu doğrulanır ve tip/format kontrolü yapılır.
+    if not user_id.isdigit():
+        raise HTTPException(status_code=400, detail="Geçersiz kullanıcı kimliği.")
+    return {"status": "success", "queried_user": user_id, "balance": 1000}
+
+
+# ---------------------------------------------------------
+# 4. CSV INJECTION (FORMULA INJECTION)
+# ---------------------------------------------------------
+@app.get("/api/v1/export/csv/vulnerable", response_class=PlainTextResponse)
+def export_csv_vulnerable(username: str = "john_doe"):
+    # ZAFİYET: Girdi, başındaki tehlikeli karakterler kontrol edilmeden doğrudan CSV'ye yazılıyor.
+    # Payload: ?username==HYPERLINK("http://evil.com","Click")
+    csv_data = f"Username,Role,Status\n{username},User,Active"
+    return csv_data
+
+@app.get("/api/v1/export/csv/secure", response_class=PlainTextResponse)
+def export_csv_secure(username: str = "john_doe"):
+    # YAMA: =, +, -, @ gibi formül başlatıcı karakterlerle başlayan girdiler
+    # tek tırnak (') eklenerek etkisiz hale getirilir veya temizlenir.
+    dangerous_chars = ('=', '+', '-', '@')
+    sanitized_username = username
+    if username.startswith(dangerous_chars):
+        sanitized_username = "'" + username
+        
+    csv_data = f"Username,Role,Status\n{sanitized_username},User,Active"
+    return csv_data
+
+
+# ---------------------------------------------------------
+# 5. CORS MISCONFIGURATION
+# ---------------------------------------------------------
+@app.get("/api/v1/user/private-data/vulnerable")
+def get_private_data_vulnerable():
+    # ZAFİYET: Wildcard (*) kullanarak her dış kaynağın hassas verilere 
+    # tarayıcı üzerinden erişmesine izin verilir.
+    return JSONResponse(
+        content={"status": "success", "secret_data": "Gizli API Anahtari: KEEAT-99887766"},
+        headers={"Access-Control-Allow-Origin": "*"}
+    )
+
+@app.get("/api/v1/user/private-data/secure")
+def get_private_data_secure(origin: str = Header(None)):
+    # YAMA: Sadece güvenilir ve onaylanmış alan adlarına (whitelist) izin verilir.
+    allowed_origins = ["https://keensafe.com", "http://localhost:8000"]
+    response_origin = origin if origin in allowed_origins else "https://keensafe.com"
+    
+    return JSONResponse(
+        content={"status": "success", "secret_data": "Gizli API Anahtari: KEEAT-99887766"},
+        headers={"Access-Control-Allow-Origin": response_origin}
+    )
+
+
+# ---------------------------------------------------------
+# 6. HOST HEADER INJECTION
+# ---------------------------------------------------------
+@app.get("/api/v1/auth/reset-password/vulnerable")
+def request_password_reset_vulnerable(request: Request, email: str):
+    # ZAFİYET: HTTP isteğinden gelen Host başlığı hiçbir doğrulama yapılmadan 
+    # sıfırlama linki oluşturmak için doğrudan kullanılıyor.
+    # Payload testi için curl ile 'Host: evil.com' başlığı gönderilebilir.
+    host = request.headers.get("host", "localhost:8000")
+    reset_link = f"https://{host}/reset?token=xyz123"
+    
+    return {
+        "status": "success",
+        "message": f"Sıfırlama bağlantısı {email} adresine gönderildi.",
+        "generated_link": reset_link
+    }
+
+@app.get("/api/v1/auth/reset-password/secure")
+def request_password_reset_secure(request: Request, email: str):
+    # YAMA: Host başlığı yerine güvenilir, sabit bir sunucu domain tanımı kullanılır
+    # veya gelen Host başlığı katı bir beyaz listeden (whitelist) geçirilir.
+    trusted_host = "keensafe.com"
+    
+    # İsteğe bağlı olarak dinamik alınacaksa bile beyaz liste kontrolü şarttır:
+    incoming_host = request.headers.get("host", "")
+    allowed_hosts = ["keensafe.com", "localhost:8000", "127.0.0.1:8000"]
+    
+    if incoming_host in allowed_hosts:
+        trusted_host = incoming_host
+
+    reset_link = f"https://{trusted_host}/reset?token=xyz123"
+    
+    return {
+        "status": "success",
+        "message": f"Sıfırlama bağlantısı {email} adresine gönderildi.",
+        "generated_link": reset_link
+    }
+
+
+UPLOAD_DIR = "/tmp/uploads"
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+# ---------------------------------------------------------
+# 7. UNRESTRICTED FILE UPLOAD
+# ---------------------------------------------------------
+@app.post("/api/v1/files/upload/vulnerable")
+async def upload_file_vulnerable(file: UploadFile = File(...)):
+    # ZAFİYET: Dosya uzantısı ve içerik türü kontrol edilmeden doğrudan kaydediliyor.
+    # Saldırgan herhangi bir uzantıya sahip zararlı bir dosya yükleyebilir.
+    file_path = os.path.join(UPLOAD_DIR, file.filename)
+    with open(file_path, "wb") as buffer:
+        content = await file.read()
+        buffer.write(content)
+    return {"status": "success", "filename": file.filename, "message": "Dosya yüklendi."}
+
+@app.post("/api/v1/files/upload/secure")
+async def upload_file_secure(file: UploadFile = File(...)):
+    # YAMA: Dosya uzantısı katı bir beyaz liste (whitelist) ile kontrol edilir.
+    allowed_extensions = {".png", ".jpg", ".jpeg", ".pdf"}
+    file_ext = os.path.splitext(file.filename)[1].lower()
+    
+    if file_ext not in allowed_extensions:
+        raise HTTPException(status_code=400, detail="Geçersiz dosya uzantısı.")
+        
+    file_path = os.path.join(UPLOAD_DIR, f"safe_upload{file_ext}")
+    with open(file_path, "wb") as buffer:
+        content = await file.read()
+        buffer.write(content)
+    return {"status": "success", "message": "Dosya güvenli bir şekilde yüklendi."}
+
+
+SECRET_KEY = "super-secret-key-keensafe"
+
+# ---------------------------------------------------------
+# 8. JWT ALGORITHM CONFUSION (NONE ALGORITHM)
+# ---------------------------------------------------------
+@app.post("/api/v1/auth/verify/vulnerable")
+def verify_token_vulnerable(token: str):
+    # ZAFİYET: Algoritma kısıtlaması yapılmıyor veya options ile 'none' algoritmalar kabul ediliyor.
+    try:
+        # Uyarı: PyJWT güncel sürümlerde 'none' algoritmasını varsayılan olarak reddeder,
+        # ancak zafiyet simülasyonu için algorithms filtresi gevşek tutulmuştur veya devre dışıdır.
+        payload = jwt.decode(token, options={"verify_signature": False})
+        return {"status": "success", "decoded_payload": payload}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Token doğrulanamadı: {str(e)}")
+
+@app.post("/api/v1/auth/verify/secure")
+def verify_token_secure(token: str):
+    # YAMA: Algoritma katı bir şekilde belirtilir (örn: sadece HS256) ve imza doğrulaması zorunlu tutulur.
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=["HS256"])
+        return {"status": "success", "decoded_payload": payload}
+    except jwt.PyJWTError as e:
+        raise HTTPException(status_code=401, detail="Geçersiz imza veya token.")
+
+
+
+    # ---------------------------------------------------------
+# 9. INSECURE RANDOMNESS
+# ---------------------------------------------------------
+@app.get("/api/v1/token/generate/vulnerable")
+def generate_token_vulnerable():
+    # ZAFIYET: Kriptografik olmayan, tahmin edilebilir 'random' kutuphanesi kullaniliyor.
+    token_value = random.randint(100000, 999999)
+    return {"status": "success", "vulnerable_token": str(token_value)}
+
+@app.get("/api/v1/token/generate/secure")
+def generate_token_secure():
+    # YAMA: Kriptografik olarak guvenli 'secrets' kutuphanesi kullanilir.
+    secure_token = secrets.token_hex(16)
+    return {"status": "success", "secure_token": secure_token}
+
+
+# ---------------------------------------------------------
+# 10. XML EXTERNAL ENTITY (XXE) INJECTION
+# ---------------------------------------------------------
+@app.post("/api/v1/xml/parse/vulnerable")
+async def parse_xml_vulnerable(xml_data: str = Body(..., media_type="application/xml")):
+    # ZAFİYET: Gelen XML verisi standart kütüphane ile doğrudan ayrıştırılıyor.
+    try:
+        root = ET.fromstring(xml_data)
+        parsed_data = {child.tag: child.text for child in root}
+        return {"status": "success", "data": parsed_data}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"XML parse hatası: {str(e)}")
+
+@app.post("/api/v1/xml/parse/secure")
+async def parse_xml_secure(data: dict = Body(...)):
+    # YAMA: Modern ve güvenli API'lerde XML yerine katı doğrulamalı JSON formatı kabul edilir.
+    try:
+        return {"status": "success", "message": "Güvenli JSON verisi işlendi", "data": data}
+    except Exception:
+        raise HTTPException(status_code=400, detail="Geçersiz format. Sistem sadece güvenli JSON kabul eder.")
