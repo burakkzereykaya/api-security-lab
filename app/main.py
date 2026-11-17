@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Header,Request,Body,File, UploadFile,Body
+from fastapi import FastAPI, HTTPException, Header,Request,Body,File, UploadFile,Body,Cookie
 from pydantic import BaseModel
 from typing import Optional
 import time
@@ -18,12 +18,18 @@ import jwt
 import random
 import secrets
 import xml.etree.ElementTree as ET
+import hashlib
+from typing import Optional
 
 app = FastAPI(
     title="KeenSafe API Security Lab - REST Services",
     description="OWASP API Top 10 BOLA & Excessive Data Exposure Senaryoları",
     version="1.0.0"
 )
+
+WEAK_SECRET = "12345"
+SECURE_SECRET = "super-secure-random-environment-key-xyz-987654321"
+SIMULATED_PUBLIC_KEY = "public-key-string-example"
 
 # Grup 9 için sentetik veri simülasyonu[cite: 1, 2]
 USERS_DB = {
@@ -45,6 +51,22 @@ USERS_DB = {
 
 class ImportDataModel(BaseModel):
     payload_base64: str
+
+class EmailUpdateRequest(BaseModel):
+    new_email: str
+
+class SecureEmailUpdateRequest(BaseModel):
+    new_email: str
+    csrf_token: str  
+
+class UserUpdatePayload(BaseModel):
+    username: Optional[str] = None
+    email: Optional[str] = None
+    role: Optional[str] = "user"  # Zafiyete ve kötüye kullanıma açık alan
+    is_admin: Optional[bool] = False
+
+class TokenRequest(BaseModel):
+    token: str
 
 
 # ---------------------------------------------------------
@@ -976,3 +998,222 @@ async def parse_xml_secure(data: dict = Body(...)):
         return {"status": "success", "message": "Güvenli JSON verisi işlendi", "data": data}
     except Exception:
         raise HTTPException(status_code=400, detail="Geçersiz format. Sistem sadece güvenli JSON kabul eder.")
+
+
+
+# HTTP METHOD CONFUSION
+# ---------------------------------------------------------
+@app.api_route("/api/v1/admin/action/vulnerable", methods=["GET", "POST", "PUT", "DELETE"])
+def admin_action_vulnerable(request: Request):
+    # ZAFIYET: Endpoint tum HTTP metodlarini kabul ediyor ve metoda ozel yetki dogrulamasi yapilmiyor.
+    return {
+        "status": "success", 
+        "method_used": request.method, 
+        "message": "Kritik admin islemi herhangi bir HTTP metodu ile tetiklendi."
+    }
+
+@app.get("/api/v1/admin/action/secure")
+def admin_action_secure():
+    # YAMA: Endpoint yalnizca spesifik olarak `@app.get` ile sinirlandirilmistir.
+    # Farkli metotlarla gelen istekler FastAPI tarafindan otomatik olarak engellenir (405 Method Not Allowed).
+    return {
+        "status": "success", 
+        "message": "Guvenli admin islemi yalnızca GET metodu ile gerceklesti."
+    }
+
+
+# ---------------------------------------------------------
+# IP SPOOFING VIA HEADERS (X-FORWARDED-FOR)
+# ---------------------------------------------------------
+@app.get("/api/v1/geo/access/vulnerable")
+def check_geo_access_vulnerable(request: Request):
+    # ZAFIYET: Istemci IP adresi dogrudan X-Forwarded-For basligindan okunuyor ve dogrulanmıyor.
+    client_ip = request.headers.get("x-forwarded-for", "127.0.0.1")
+    
+    # Ornegin yasakli bir IP bolgesi simulasyonu
+    if client_ip.startswith("192.168.100."):
+        raise HTTPException(status_code=403, detail="Bu bolgeden erisim yasaktir.")
+        
+    return {
+        "status": "success",
+        "detected_ip": client_ip,
+        "message": "Erisim basarili (zafiyetli kontrol)."
+    }
+
+@app.get("/api/v1/geo/access/secure")
+def check_geo_access_secure(request: Request):
+    # YAMA: Guvenli mimarilerde proxy arkasinda degilse dogrudan baglanti IP'si (request.client.host) kullanilir.
+    # Eger guvenilir bir reverse proxy (Nginx vb.) varsa, proxy yapilandirmasi dogru yapilmali ve header'lar guvenilir kaynaklardan alinmalidir.
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    
+    return {
+        "status": "success",
+        "detected_ip": client_ip,
+        "message": "Gercek baglanti IP adresi guvenli sekilde dogrulandi."
+    }
+
+
+# ---------------------------------------------------------
+# WEAK PASSWORD HASHING
+# ---------------------------------------------------------
+@app.post("/api/v1/auth/register/vulnerable")
+def register_user_vulnerable(username: str = Body(...), password: str = Body(...)):
+    # ZAFİYET: Parola veritabanında düz metin (plaintext) olarak saklanıyor.
+    # Gerçek senaryoda bu değer veritabanına doğrudan şifresiz yazılır.
+    return {
+        "status": "success", 
+        "username": username, 
+        "stored_password": password, 
+        "warning": "Zafiyet: Parola düz metin olarak saklandı."
+    }
+
+@app.post("/api/v1/auth/register/secure")
+def register_user_secure(username: str = Body(...), password: str = Body(...)):
+    # YAMA: Parola, güvenli ve tuzlanmış (salted) bir key derivation fonksiyonu ile hashlenir.
+    salt = os.urandom(16)
+    # DÜZELTME: 100,000 yerine aradaki virgül kaldırılarak 100000 yapıldı.
+    pwd_hash = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, 100000)
+    
+    return {
+        "status": "success", 
+        "username": username, 
+        "message": "Parola güvenli bir şekilde tuzlanarak ve hashlenerek saklandı."
+    }
+
+# ---------------------------------------------------------
+# CROSS-SITE REQUEST FORGERY (CSRF)
+# ---------------------------------------------------------
+@app.post("/api/v1/user/update-email/vulnerable")
+def update_email_vulnerable(payload: EmailUpdateRequest, request: Request, session_cookie: str = Header(None)):
+    # Oturum bilgisi ister çerezden, ister header'dan (Swagger UI uyumlu) güvenli şekilde okunur
+    token = request.cookies.get("session_cookie") or session_cookie or request.headers.get("x-session-cookie")
+    if not token:
+        raise HTTPException(status_code=401, detail="Oturum açılmamış.")
+    return {
+        "status": "success",
+        "new_email": payload.new_email,
+        "message": "E-posta başarıyla güncellendi (CSRF koruması yok)."
+    }
+
+@app.post("/api/v1/user/update-email/secure")
+def update_email_secure(payload: SecureEmailUpdateRequest, request: Request, session_cookie: str = Header(None)):
+    token = request.cookies.get("session_cookie") or session_cookie or request.headers.get("x-session-cookie")
+    if not token:
+        raise HTTPException(status_code=401, detail="Oturum açılmamış.")
+    
+    if payload.csrf_token != "secure-anti-csrf-token-xyz":
+        raise HTTPException(status_code=403, detail="Geçersiz veya eksik CSRF token.")
+        
+    return {
+        "status": "success",
+        "new_email": payload.new_email,
+        "message": "E-posta güvenli bir şekilde güncellendi."
+    }
+
+
+# ---------------------------------------------------------
+# 5. JWT WEAK SECRET
+# ---------------------------------------------------------
+@app.post("/api/v1/jwt/token/generate-weak")
+def generate_weak_token(username: str = Body(...), role: str = Body(...)):
+    # Test için zayıf anahtarla token üreten yardımcı endpoint
+    payload = {"username": username, "role": role}
+    token = jwt.encode(payload, WEAK_SECRET, algorithm="HS256")
+    return {"token": token}
+
+@app.post("/api/v1/jwt/token/generate-weak")
+def generate_weak_token(username: str = Body(...), role: str = Body(...)):
+    payload = {"username": username, "role": role}
+    token = jwt.encode(payload, WEAK_SECRET, algorithm="HS256")
+    return {"token": token}
+
+@app.get("/api/v1/jwt/verify/vulnerable")
+def verify_jwt_weak_vulnerable(request: Request):
+    # Header'ı büyük/küçük harf duyarlılığı olmadan güvenli bir şekilde yakalıyoruz
+    auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
+    
+    if not auth_header or not auth_header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Token bulunamadı.")
+    
+    token = auth_header.split(" ")[1]
+    try:
+        payload = jwt.decode(token, WEAK_SECRET, algorithms=["HS256"])
+        return {"status": "success", "data": payload, "message": "Zayıf anahtarla imzalanmış token doğrulandı."}
+    except Exception as e:
+        raise HTTPException(status_code=401, detail=f"Token doğrulama hatası: {str(e)}")
+
+@app.get("/api/v1/jwt/verify/secure")
+def verify_jwt_weak_secure(request: Request):
+    auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
+    
+    if not auth_header or not auth_header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Token bulunamadı.")
+    
+    token = auth_header.split(" ")[1]
+    try:
+        payload = jwt.decode(token, SECURE_SECRET, algorithms=["HS256"])
+        return {"status": "success", "data": payload, "message": "Güvenli token başarıyla doğrulandı."}
+    except Exception as e:
+        raise HTTPException(status_code=401, detail="Geçersiz token veya imza.")
+
+
+@app.put("/api/v1/user/profile/vulnerable")
+def update_profile_vulnerable(payload: UserUpdatePayload):
+    # ZAFİYET: Gelen tüm veriler (role ve is_admin dahil) filtrelenmeden doğrudan kabul ediliyor.
+    return {
+        "status": "success",
+        "updated_data": payload.dict(),
+        "warning": "Zafiyet: İstekten gelen tüm alanlar kabul edildi, yetki yükseltilebilir."
+    }
+
+@app.put("/api/v1/user/profile/secure")
+def update_profile_secure(payload: UserUpdatePayload):
+    # YAMA: Hassas alanlar (role, is_admin) kullanıcıdan gelen girdiden izole edilir,
+    # sadece izin verilen güvenli alanlar güncellenir.
+    safe_data = {
+        "username": payload.username,
+        "email": payload.email,
+        "role": "user",       # Rol değiştirme isteği yok sayılır, sabit tutulur
+        "is_admin": False     # Admin yetkisi dışarıdan atanamaz
+    }
+    return {
+        "status": "success",
+        "updated_data": safe_data,
+        "message": "Profil güvenli bir şekilde güncellendi, hassas alanlar filtrelendi."
+    }
+
+
+# ---------------------------------------------------------
+# 7. JWT KEY CONFUSION (RS256 TO HS256)
+# ---------------------------------------------------------
+@app.post("/api/v1/jwt/confusion/verify/vulnerable")
+def jwt_confusion_vulnerable(payload: TokenRequest):
+    try:
+        # ZAFIYET: Algoritma listesinde HS256 ve RS256 bir arada kabul ediliyor 
+        # ve acik anahtar simetrik olarak dogrulamada kullanilabiliyor.
+        payload_data = jwt.decode(payload.token, SIMULATED_PUBLIC_KEY, algorithms=["HS256", "RS256"])
+        return {
+            "status": "success", 
+            "data": payload_data, 
+            "message": "Key confusion zafiyeti ile token dogrulandi."
+        }
+    except Exception as e:
+        raise HTTPException(status_code=401, detail=f"Dogrulama hatasi: {str(e)}")
+
+@app.post("/api/v1/jwt/confusion/verify/secure")
+def jwt_confusion_secure(payload: TokenRequest):
+    try:
+        # YAMA: Gelen token'in algoritmasi kati bir sekilde kontrol edilir 
+        # ve algoritmalar birbirine karistirilmaz.
+        header = jwt.get_unverified_header(payload.token)
+        if header.get("alg") != "RS256":
+            raise HTTPException(status_code=400, detail="Desteklenmeyen veya guvensiz imza algoritmasi.")
+            
+        payload_data = jwt.decode(payload.token, SIMULATED_PUBLIC_KEY, algorithms=["RS256"])
+        return {
+            "status": "success", 
+            "data": payload_data, 
+            "message": "Guvenli imza algoritmasi dogrulandi."
+        }
+    except Exception as e:
+        raise HTTPException(status_code=401, detail="Gecersiz imza veya token.")
