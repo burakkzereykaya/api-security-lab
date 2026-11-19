@@ -20,6 +20,7 @@ import secrets
 import xml.etree.ElementTree as ET
 import hashlib
 from typing import Optional
+from datetime import datetime, timezone
 
 app = FastAPI(
     title="KeenSafe API Security Lab - REST Services",
@@ -30,6 +31,7 @@ app = FastAPI(
 WEAK_SECRET = "12345"
 SECURE_SECRET = "super-secure-random-environment-key-xyz-987654321"
 SIMULATED_PUBLIC_KEY = "public-key-string-example"
+AUDIT_LOGS=[]
 
 # Grup 9 için sentetik veri simülasyonu[cite: 1, 2]
 USERS_DB = {
@@ -68,6 +70,18 @@ class UserUpdatePayload(BaseModel):
 class TokenRequest(BaseModel):
     token: str
 
+class UserRecord(BaseModel):
+    id: int
+    username: str
+    email: str
+    internal_token : str
+
+SAMPLE_USERS = {
+    1: UserRecord(id=1, username="burak", email="burak@keensafe.local", internal_token="tok_internal_001")
+}
+
+class ConfigUpdate(BaseModel):
+    maintenance_mode: bool
 
 # ---------------------------------------------------------
 # YARDIMCI ENDPOINT: CTF TEST PAYLOAD ÜRETİCİ
@@ -1217,3 +1231,76 @@ def jwt_confusion_secure(payload: TokenRequest):
         }
     except Exception as e:
         raise HTTPException(status_code=401, detail="Gecersiz imza veya token.")
+
+#Broken Object Property Level Authorization (BOPLA - Hassas Alan İfşası)
+#---------------------------------------------------------
+@app.get("/api/v1/bopla/user/{user_id}/vulnerable")
+def bopla_vulnerable(user_id: int):
+    user = SAMPLE_USERS.get(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+    return user.dict()
+
+@app.get("/api/v1/bopla/user/{user_id}/secure")
+def bopla_secure(user_id: int):
+    user = SAMPLE_USERS.get(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+    return {
+        "id": user.id,
+        "username": user.username,
+        "email": user.email
+    }
+
+#Missing Security Headers (API Yanlış Yapılandırması)
+#---------------------------------------------------------
+
+@app.get("/api/v1/headers/check/vulnerable")
+def headers_vulnerable():
+    return JSONResponse(content={"status": "ok", "mode": "vulnerable"})
+
+@app.get("/api/v1/headers/check/secure")
+def headers_secure():
+    response = JSONResponse(content={"status": "ok", "mode": "secure"})
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+#Insufficient Audit Logging (Yetersiz Denetim Kaydı)
+#---------------------------------------------------------
+@app.post("/api/v1/audit/settings/vulnerable")
+def update_settings_vulnerable(cfg: ConfigUpdate):
+    return {"updated": True, "maintenance_mode": cfg.maintenance_mode}
+
+@app.post("/api/v1/audit/settings/secure")
+def update_settings_secure(cfg: ConfigUpdate, x_actor: str = "unknown"):
+    entry = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "actor": x_actor,
+        "action": "UPDATE_MAINTENANCE_MODE",
+        "value": cfg.maintenance_mode
+    }
+    AUDIT_LOGS.append(entry)
+    return {"updated": True, "audit_recorded": True, "maintenance_mode": cfg.maintenance_mode}
+
+#Unauthenticated Debug / Diagnostic Endpoint
+#---------------------------------------------------------
+
+@app.get("/api/v1/debug/env/vulnerable")
+def debug_env_vulnerable():
+    return {
+        "app_env": os.getenv("APP_ENV", "dev"),
+        "debug": True,
+        "exposed_keys": list(os.environ.keys())[:10]
+    }
+
+@app.get("/api/v1/debug/env/secure")
+def debug_env_secure(x_admin_key: str = ""):
+    expected_key = os.getenv("ADMIN_DIAG_KEY", "")
+    if not expected_key or x_admin_key != expected_key:
+        raise HTTPException(status_code=403, detail="Yetkisiz erişim.")
+    return {
+        "app_env": os.getenv("APP_ENV", "prod"),
+        "debug": False
+    }
