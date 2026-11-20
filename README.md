@@ -159,6 +159,31 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `GET /api/v1/debug/env/secure`
 - **Description:** Restricting diagnostic and environment endpoints behind explicit administrative key verification.
 
+### 30. JWT Key Confusion (RS256 to HS256)
+- **Vulnerable:** `POST /api/v1/auth/key-confusion/vulnerable`
+- **Secure:** `POST /api/v1/auth/key-confusion/secure`
+- **Description:** Enforcing strict algorithm validation to prevent key confusion attacks where a public/verification key is misused with symmetric algorithms.
+
+### 31. GraphQL Introspection & Query Depth Bypass
+- **Vulnerable:** `POST /api/v1/graphql/query/vulnerable`
+- **Secure:** `POST /api/v1/graphql/query/secure`
+- **Description:** Blocking `__schema`/`__type` introspection queries and enforcing nested query depth limits to prevent schema discovery and resource abuse.
+
+### 32. WebSocket Unauthenticated Broadcast / Origin Bypass
+- **Vulnerable:** `POST /api/v1/ws/events/vulnerable`
+- **Secure:** `POST /api/v1/ws/events/secure`
+- **Description:** Enforcing allowed `Origin` validation and `Bearer` token authentication before accepting event/connection requests.
+
+### 33. OAuth 2.0 Missing PKCE (`code_challenge`)
+- **Vulnerable:** `POST /api/v1/oauth/token/vulnerable`
+- **Secure:** `POST /api/v1/oauth/token/secure`
+- **Description:** Requiring and verifying `code_verifier` against the expected SHA-256 `code_challenge` during token exchange.
+
+### 34. Sensitive Data Leakage in Logs (Insecure Logging)
+- **Vulnerable:** `POST /api/v1/logging/session/vulnerable`
+- **Secure:** `POST /api/v1/logging/session/secure`
+- **Description:** Masking sensitive fields such as passwords and API keys before writing application and session log entries.
+
 ---
 
 ## How to Run
