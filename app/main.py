@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Header,Request,Body,File, UploadFile,Body,Cookie
+from fastapi import FastAPI, HTTPException, Header,Request,Body,File, UploadFile,Body,Cookie,WebSocket,WebSocketDisconnect
 from pydantic import BaseModel
 from typing import Optional
 import time
@@ -31,7 +31,10 @@ app = FastAPI(
 WEAK_SECRET = "12345"
 SECURE_SECRET = "super-secure-random-environment-key-xyz-987654321"
 SIMULATED_PUBLIC_KEY = "public-key-string-example"
+PUBLIC_KEY_SIM = "keensafe_public_key_pem_data"
 AUDIT_LOGS=[]
+INSECURE_APP_LOGS = []
+SECURE_APP_LOGS = []
 
 # Grup 9 için sentetik veri simülasyonu[cite: 1, 2]
 USERS_DB = {
@@ -82,6 +85,27 @@ SAMPLE_USERS = {
 
 class ConfigUpdate(BaseModel):
     maintenance_mode: bool
+
+class TokenVerifyPayload(BaseModel):
+    token: str    
+
+class GraphQLQuery(BaseModel):
+    query: str
+
+class OAuthExchangeRequest(BaseModel):
+    code: str
+    code_verifier: Optional[str] = None
+    expected_challenge: Optional[str] = None
+
+
+class LoginAuditPayload(BaseModel):
+    username: str
+    password: str
+    api_key: str    
+
+class WSConnectSimulation(BaseModel):
+    message: str
+    origin: Optional[str] = None
 
 # ---------------------------------------------------------
 # YARDIMCI ENDPOINT: CTF TEST PAYLOAD ÜRETİCİ
@@ -1304,3 +1328,137 @@ def debug_env_secure(x_admin_key: str = ""):
         "app_env": os.getenv("APP_ENV", "prod"),
         "debug": False
     }
+
+#JWT Key Confusion (RS256 to HS256)
+#---------------------------------------------------------
+
+@app.post("/api/v1/auth/key-confusion/vulnerable")
+def jwt_key_confusion_vulnerable(payload: TokenVerifyPayload):
+    try:
+        # ZAFİYET: Algoritma kısıtlaması esnetilerek public key simülasyonu HMAC anahtarı gibi kullanılıyor
+        header = jwt.get_unverified_header(payload.token)
+        alg = header.get("alg", "HS256")
+        decoded = jwt.decode(payload.token, key=PUBLIC_KEY_SIM, algorithms=[alg])
+        return {"status": "success", "decoded": decoded, "warning": "Zafiyet: Key confusion kontrolü yok."}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Token doğrulanamadı: {str(e)}")
+
+@app.post("/api/v1/auth/key-confusion/secure")
+def jwt_key_confusion_secure(payload: TokenVerifyPayload):
+    try:
+        header = jwt.get_unverified_header(payload.token)
+        # YAMA: Yalnızca beklenen sabit algoritmaya (örneğin HS256) izin verilir
+        if header.get("alg") != "HS256":
+            raise HTTPException(status_code=401, detail="Desteklenmeyen veya geçersiz JWT algoritması.")
+        decoded = jwt.decode(payload.token, key=PUBLIC_KEY_SIM, algorithms=["HS256"])
+        return {"status": "success", "decoded": decoded, "message": "Token güvenli şekilde doğrulandı."}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=401, detail="Geçersiz token.")
+    
+
+#GraphQL Introspection & Query Depth Bypass
+#---------------------------------------------------------
+@app.post("/api/v1/graphql/query/vulnerable")
+def graphql_vulnerable(payload: GraphQLQuery):
+    # ZAFİYET: __schema / __type introspection ve derinlik kontrolü yapılmıyor
+    return {
+        "data": {
+            "received_query": payload.query,
+            "schema_hint": ["User", "Account", "InternalSecret"]
+        },
+        "warning": "Zafiyet: Introspection ve sorgu derinliği sınırı yok."
+    }
+
+@app.post("/api/v1/graphql/query/secure")
+def graphql_secure(payload: GraphQLQuery):
+    q_lower = payload.query.lower()
+    if "__schema" in q_lower or "__type" in q_lower:
+        raise HTTPException(status_code=403, detail="Introspection sorguları devre dışı bırakılmıştır.")
+    # YAMA: İç içe süslü parantez sayısı ile basit sorgu derinliği sınırı
+    depth = payload.query.count("{")
+    if depth > 3:
+        raise HTTPException(status_code=400, detail="Sorgu derinliği izin verilen sınırı (3) aşıyor.")
+    return {
+        "data": {"received_query": payload.query},
+        "message": "GraphQL sorgusu derinlik ve güvenlik kontrolünden geçti."
+    }
+
+#WebSocket Unauthenticated Broadcast / Origin Bypass
+#---------------------------------------------------------
+
+@app.post("/api/v1/ws/events/vulnerable")
+def ws_events_vulnerable_sim(payload: WSConnectSimulation):
+    # ZAFİYET: Origin ve token kontrolü olmadan yayın/mesaj akışı kabul ediliyor
+    return {
+        "status": "connected_and_broadcast",
+        "origin_received": payload.origin,
+        "broadcast_payload": f"[VULN_BROADCAST] {payload.message}",
+        "warning": "Zafiyet: Kimlik ve Origin doğrulaması yapılmadan bağlantı kabul edildi."
+    }
+
+@app.post("/api/v1/ws/events/secure")
+def ws_events_secure_sim(
+    payload: WSConnectSimulation,
+    authorization: Optional[str] = Header(default=None)
+):
+    allowed_origins = {"http://localhost:3000", "https://app.keensafe.local"}
+
+    # YAMA: İzinli Origin ve Bearer token doğrulaması
+    if payload.origin not in allowed_origins:
+        raise HTTPException(status_code=403, detail="İzin verilmeyen Origin.")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Geçerli Bearer token gerekli.")
+
+    return {
+        "status": "connected_and_ack",
+        "origin": payload.origin,
+        "ack_payload": f"[SECURE_ACK] {payload.message}",
+        "message": "Origin ve token doğrulaması başarılı."
+    }
+
+#OAuth 2.0 Missing PKCE (code_challenge)
+#--------------------------------------------------------- 
+@app.post("/api/v1/oauth/token/vulnerable")
+def oauth_token_vulnerable(req: OAuthExchangeRequest):
+    # ZAFİYET: code_verifier doğrulaması yapılmadan access token üretiliyor
+    return {
+        "access_token": f"vuln_access_token_for_{req.code}",
+        "token_type": "Bearer",
+        "warning": "Zafiyet: PKCE doğrulaması eksik."
+    }
+
+@app.post("/api/v1/oauth/token/secure")
+def oauth_token_secure(req: OAuthExchangeRequest):
+    if not req.code_verifier or not req.expected_challenge:
+        raise HTTPException(status_code=400, detail="PKCE için code_verifier ve expected_challenge zorunludur.")
+
+    computed_challenge = hashlib.sha256(req.code_verifier.encode()).hexdigest()
+    # YAMA: code_verifier SHA-256 özeti beklenen challenge ile eşleşmelidir
+    if computed_challenge != req.expected_challenge:
+        raise HTTPException(status_code=401, detail="PKCE doğrulaması başarısız.")
+
+    return {
+        "access_token": f"sec_access_token_for_{req.code}",
+        "token_type": "Bearer",
+        "message": "PKCE doğrulandı."
+    }
+
+
+#Sensitive Data Leakage in Logs (Insecure Logging)
+#---------------------------------------------------------
+@app.post("/api/v1/logging/session/vulnerable")
+def logging_vulnerable(payload: LoginAuditPayload):
+    # ZAFİYET: Parola ve API anahtarı düz metin olarak loga yazılıyor
+    log_line = f"LOGIN username={payload.username} password={payload.password} api_key={payload.api_key}"
+    INSECURE_APP_LOGS.append(log_line)
+    return {"status": "logged", "log_entry": log_line, "warning": "Zafiyet: Loglarda hassas veri maskelenmedi."}
+
+@app.post("/api/v1/logging/session/secure")
+def logging_secure(payload: LoginAuditPayload):
+    # YAMA: Hassas alanlar loglanmadan önce maskelenir
+    masked_key = f"{payload.api_key[:4]}***" if len(payload.api_key) >= 4 else "***"
+    log_line = f"LOGIN username={payload.username} password=*** api_key={masked_key}"
+    SECURE_APP_LOGS.append(log_line)
+    return {"status": "logged", "log_entry": log_line, "message": "Hassas alanlar maskelenerek kaydedildi."}
