@@ -19,7 +19,12 @@ import random
 import secrets
 import xml.etree.ElementTree as ET
 import hashlib
+import copy
+import hmac
+import json
+import tempfile
 from typing import Optional
+from typing import Any
 from datetime import datetime, timezone
 
 app = FastAPI(
@@ -941,7 +946,7 @@ def request_password_reset_secure(request: Request, email: str):
     }
 
 
-UPLOAD_DIR = "/tmp/uploads"
+UPLOAD_DIR = os.getenv("UPLOAD_DIR", os.path.join(tempfile.gettempdir(), "keensafe-uploads"))
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 # ---------------------------------------------------------
@@ -1462,3 +1467,222 @@ def logging_secure(payload: LoginAuditPayload):
     log_line = f"LOGIN username={payload.username} password=*** api_key={masked_key}"
     SECURE_APP_LOGS.append(log_line)
     return {"status": "logged", "log_entry": log_line, "message": "Hassas alanlar maskelenerek kaydedildi."}
+
+
+# Additional API security lab scenarios
+# ---------------------------------------------------------
+
+class NestedSettingsUpdate(BaseModel):
+    settings: dict[str, Any]
+
+
+class BatchUsersRequest(BaseModel):
+    user_ids: list[int]
+
+
+class EmailAddressRequest(BaseModel):
+    email: str
+
+
+NESTED_SETTINGS_DEFAULTS = {
+    1: {
+        "profile": {"display_name": "admin", "theme": "dark"},
+        "security": {"role": "admin", "is_admin": True},
+    },
+    2: {
+        "profile": {"display_name": "burak", "theme": "light"},
+        "security": {"role": "user", "is_admin": False},
+    },
+}
+NESTED_SETTINGS_DB = copy.deepcopy(NESTED_SETTINGS_DEFAULTS)
+REGISTERED_EMAILS = {"admin@keensafe.local", "burak@keensafe.local"}
+WEBHOOK_HMAC_SECRET = "keensafe-demo-webhook-secret"
+
+
+def _deep_merge(target: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
+    """Recursively apply a nested mapping to a target mapping."""
+    for key, value in update.items():
+        if isinstance(value, dict) and isinstance(target.get(key), dict):
+            _deep_merge(target[key], value)
+        else:
+            target[key] = value
+    return target
+
+
+def _parse_demo_user_id(authorization: str) -> int:
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Geçersiz token formatı")
+    try:
+        user_id = int(authorization[len("Bearer "):])
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Geçersiz token formatı")
+    if user_id not in USERS_DB:
+        raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı")
+    return user_id
+
+
+@app.patch("/api/v1/users/{target_id}/settings/vulnerable")
+def nested_settings_vulnerable(target_id: int, payload: NestedSettingsUpdate):
+    """Vulnerable deep merge: client-controlled nested security keys are overwritten."""
+    if target_id not in NESTED_SETTINGS_DB:
+        raise HTTPException(status_code=404, detail="Kullanıcı ayarları bulunamadı")
+    _deep_merge(NESTED_SETTINGS_DB[target_id], payload.settings)
+    return {
+        "status": "updated",
+        "settings": copy.deepcopy(NESTED_SETTINGS_DB[target_id]),
+        "warning": "Zafiyet: İç içe güvenlik alanları da birleştirildi.",
+    }
+
+
+@app.patch("/api/v1/users/{target_id}/settings/secure")
+def nested_settings_secure(target_id: int, payload: NestedSettingsUpdate):
+    """Secure deep merge: only explicitly permitted profile fields are applied."""
+    if target_id not in NESTED_SETTINGS_DB:
+        raise HTTPException(status_code=404, detail="Kullanıcı ayarları bulunamadı")
+    settings = payload.settings
+    profile = settings.get("profile", {})
+    if not isinstance(profile, dict):
+        raise HTTPException(status_code=422, detail="profile bir nesne olmalıdır")
+
+    permitted_profile = {
+        key: profile[key]
+        for key in ("display_name", "theme")
+        if key in profile
+    }
+    _deep_merge(NESTED_SETTINGS_DB[target_id]["profile"], permitted_profile)
+    return {
+        "status": "updated",
+        "settings": copy.deepcopy(NESTED_SETTINGS_DB[target_id]),
+        "message": "Yalnızca izin verilen profil alanları güncellendi.",
+    }
+
+
+@app.post("/api/v1/batch/users/vulnerable")
+def batch_users_vulnerable(
+    payload: BatchUsersRequest,
+    x_authorization: str = Header(..., alias="X-Authorization"),
+):
+    """Authenticates the caller but does not check ownership of requested user IDs."""
+    _parse_demo_user_id(x_authorization)
+    missing_ids = [user_id for user_id in payload.user_ids if user_id not in USERS_DB]
+    if missing_ids:
+        raise HTTPException(status_code=404, detail="Bir veya daha fazla kullanıcı bulunamadı")
+    return {
+        "status": "success",
+        "users": [USERS_DB[user_id] for user_id in payload.user_ids],
+        "warning": "Zafiyet: Batch içindeki nesneler için sahiplik kontrolü yok.",
+    }
+
+
+@app.post("/api/v1/batch/users/secure")
+def batch_users_secure(
+    payload: BatchUsersRequest,
+    x_authorization: str = Header(..., alias="X-Authorization"),
+):
+    caller_id = _parse_demo_user_id(x_authorization)
+    if any(user_id != caller_id for user_id in payload.user_ids):
+        raise HTTPException(status_code=403, detail="Batch içindeki bir veya daha fazla nesneye erişim yok")
+    return {
+        "status": "success",
+        "users": [
+            {
+                "id": user_id,
+                "username": USERS_DB[user_id]["username"],
+                "role": USERS_DB[user_id]["role"],
+            }
+            for user_id in payload.user_ids
+        ],
+    }
+
+
+@app.post("/api/v1/jwt/exp/verify/vulnerable")
+def jwt_exp_vulnerable(payload: TokenRequest):
+    """Vulnerable verifier explicitly skips expiration validation and does not require exp."""
+    try:
+        decoded = jwt.decode(
+            payload.token,
+            WEAK_SECRET,
+            algorithms=["HS256"],
+            options={"verify_exp": False},
+        )
+        return {"status": "success", "data": decoded, "warning": "Zafiyet: exp doğrulanmıyor."}
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token veya imza.")
+
+
+@app.post("/api/v1/jwt/exp/verify/secure")
+def jwt_exp_secure(payload: TokenRequest):
+    try:
+        decoded = jwt.decode(
+            payload.token,
+            WEAK_SECRET,
+            algorithms=["HS256"],
+            options={"require": ["exp"]},
+        )
+        return {"status": "success", "data": decoded, "message": "Token imzası ve exp claim doğrulandı."}
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz, süresi dolmuş veya exp claim'i eksik token.")
+
+
+async def _read_json_object(request: Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="Geçerli JSON gövdesi gerekli.")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="JSON gövdesi bir nesne olmalıdır.")
+    return body
+
+
+@app.post("/api/v1/content-type/check/vulnerable")
+async def content_type_vulnerable(request: Request):
+    body = await _read_json_object(request)
+    return {"status": "accepted", "data": body, "warning": "Zafiyet: Content-Type denetlenmedi."}
+
+
+@app.post("/api/v1/content-type/check/secure")
+async def content_type_secure(request: Request):
+    media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if media_type != "application/json":
+        raise HTTPException(status_code=415, detail="Content-Type application/json olmalıdır.")
+    body = await _read_json_object(request)
+    return {"status": "accepted", "data": body, "message": "JSON içerik tipi doğrulandı."}
+
+
+@app.post("/api/v1/auth/reset/request/vulnerable")
+def reset_request_vulnerable(payload: EmailAddressRequest):
+    email = payload.email.strip().lower()
+    if email not in REGISTERED_EMAILS:
+        raise HTTPException(status_code=404, detail="Bu e-posta adresi için hesap bulunamadı.")
+    return {"status": "accepted", "message": "Parola sıfırlama bağlantısı gönderildi."}
+
+
+@app.post("/api/v1/auth/reset/request/secure")
+def reset_request_secure(payload: EmailAddressRequest):
+    # Always return the same status and message whether or not the account exists.
+    if payload.email.strip().lower() in REGISTERED_EMAILS:
+        # A real service would enqueue the reset email here.
+        pass
+    return {"status": "accepted", "message": "Adres kayıtlıysa parola sıfırlama bağlantısı gönderildi."}
+
+
+@app.post("/api/v1/webhooks/events/vulnerable")
+async def webhook_vulnerable(request: Request):
+    body = await _read_json_object(request)
+    return {
+        "status": "accepted",
+        "event": body,
+        "warning": "Zafiyet: Webhook HMAC imzası kontrol edilmedi.",
+    }
+
+
+@app.post("/api/v1/webhooks/events/secure")
+async def webhook_secure(request: Request, x_webhook_signature: str = Header(default="", alias="X-Webhook-Signature")):
+    raw_body = await request.body()
+    expected = "sha256=" + hmac.new(
+        WEBHOOK_HMAC_SECRET.encode("utf-8"), raw_body, hashlib.sha256
+    ).hexdigest()
+    if not x_webhook_signature or not hmac.compare_digest(x_webhook_signature, expected):
+        raise HTTPException(status_code=401, detail="Eksik veya geçersiz webhook imzası.")
+    body = await _read_json_object(request)
+    return {"status": "accepted", "event": body, "message": "Webhook imzası doğrulandı."}
