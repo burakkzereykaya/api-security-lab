@@ -214,6 +214,56 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `POST /api/v1/webhooks/events/secure`
 - **Description:** The vulnerable endpoint accepts unsigned events. The secure endpoint validates `X-Webhook-Signature` as `sha256=<hex HMAC-SHA256>` using the demo secret `keensafe-demo-webhook-secret` over the exact raw request body.
 
+### 41. JWT Issuer / Audience Validation Missing
+- **Vulnerable:** `POST /api/v1/jwt/claims/verify/vulnerable`
+- **Secure:** `POST /api/v1/jwt/claims/verify/secure`
+- **Description:** The vulnerable verifier accepts a correctly signed token without checking `iss` or `aud`; the secure verifier requires the expected issuer and audience claims.
+
+### 42. JWT Revocation / Logout Bypass
+- **Vulnerable:** `POST /api/v1/jwt/session/verify/vulnerable`
+- **Secure:** `POST /api/v1/jwt/session/verify/secure`
+- **Description:** The vulnerable verifier accepts a token whose `jti` has been revoked. The secure verifier requires `jti` and rejects revoked IDs; the demo revoked ID is `revoked-demo-001`.
+
+### 43. Password Reset Token Replay
+- **Vulnerable:** `POST /api/v1/auth/reset/consume/vulnerable`
+- **Secure:** `POST /api/v1/auth/reset/consume/secure`
+- **Description:** The vulnerable endpoint accepts expired or already used reset tokens. The secure endpoint enforces expiry and consumes each token once. Demo tokens: `reset-replay-demo` and `reset-expired-demo`.
+
+### 44. MFA Recovery Code Reuse
+- **Vulnerable:** `POST /api/v1/auth/mfa/recovery/vulnerable`
+- **Secure:** `POST /api/v1/auth/mfa/recovery/secure`
+- **Description:** The vulnerable endpoint allows a recovery code to be replayed. The secure endpoint consumes the code after one successful use. Demo code: `RECOVERY-DEMO-002` for user 2.
+
+### 45. Unbounded Pagination
+- **Vulnerable:** `GET /api/v1/catalog/page/vulnerable?limit=...`
+- **Secure:** `GET /api/v1/catalog/page/secure?limit=...`
+- **Description:** The vulnerable endpoint accepts arbitrarily large page sizes. The secure endpoint restricts `limit` to 1–100; the vulnerable demo caps synthetic row creation at 500 to keep the lab safe to run.
+
+### 46. Rate Limit Bypass via `X-Forwarded-For`
+- **Vulnerable:** `POST /api/v1/auth/forwarded-limit/vulnerable`
+- **Secure:** `POST /api/v1/auth/forwarded-limit/secure`
+- **Description:** The vulnerable endpoint trusts the caller-controlled `X-Forwarded-For` value as the rate-limit key. The secure endpoint keys limits to the direct peer address; production deployments should trust forwarded headers only from configured proxies.
+
+### 47. Missing Payment Idempotency
+- **Vulnerable:** `POST /api/v1/payments/charge/vulnerable`
+- **Secure:** `POST /api/v1/payments/charge/secure`
+- **Description:** Repeating a charge request with the same idempotency key charges again on the vulnerable endpoint. The secure endpoint records processed keys and ignores duplicate retries.
+
+### 48. API Key in Query String
+- **Vulnerable:** `GET /api/v1/integrations/check/vulnerable?api_key=...`
+- **Secure:** `GET /api/v1/integrations/check/secure` with `X-API-Key`
+- **Description:** The vulnerable endpoint accepts credentials in URLs, where they can leak through history and logs. The secure endpoint reads the key from a request header. Demo key: `lab-demo-api-key`.
+
+### 49. Password Change Without Reauthentication
+- **Vulnerable:** `PUT /api/v1/users/{target_id}/password/vulnerable`
+- **Secure:** `PUT /api/v1/users/{target_id}/password/secure`
+- **Description:** The vulnerable endpoint changes the caller's password without checking the current password. The secure endpoint requires the current password as well as the lab's `X-Authorization: Bearer <user_id>` identity header.
+
+### 50. HTTP Method Override Authorization Bypass
+- **Vulnerable:** `POST /api/v1/admin/records/vulnerable`
+- **Secure:** `POST /api/v1/admin/records/secure`
+- **Description:** The vulnerable endpoint honors `X-HTTP-Method-Override: DELETE` without checking admin authorization. The secure endpoint rejects override headers and checks the caller's role.
+
 ---
 
 ## How to Run
@@ -227,12 +277,3 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
    docker compose up --build
    ```
 3. Open the interactive API documentation at `http://localhost:8000/docs`.
-
-## Running Tests
-
-Install the development dependencies and run the endpoint behavior tests:
-
-```bash
-python -m pip install -r requirements-dev.txt
-python -m pytest -q
-```

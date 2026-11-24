@@ -1686,3 +1686,301 @@ async def webhook_secure(request: Request, x_webhook_signature: str = Header(def
         raise HTTPException(status_code=401, detail="Eksik veya geçersiz webhook imzası.")
     body = await _read_json_object(request)
     return {"status": "accepted", "event": body, "message": "Webhook imzası doğrulandı."}
+
+
+# Ten additional API security lab scenarios (41-50)
+# ---------------------------------------------------------
+
+class RecoveryCodeRequest(BaseModel):
+    user_id: int
+    code: str
+
+
+class ResetTokenConsumeRequest(BaseModel):
+    token: str
+
+
+class PaymentChargeRequest(BaseModel):
+    amount: float
+    idempotency_key: str
+
+
+class PasswordChangeRequest(BaseModel):
+    new_password: str
+    current_password: Optional[str] = None
+
+
+class RecordActionRequest(BaseModel):
+    record_id: int
+
+
+EXPECTED_JWT_ISSUER = "keensafe-auth"
+EXPECTED_JWT_AUDIENCE = "keensafe-api"
+REVOKED_JTIS = {"revoked-demo-001"}
+
+RESET_TOKEN_DEFAULTS = {
+    "reset-replay-demo": {
+        "email": "burak@keensafe.local",
+        "expires_at": int(time.time()) + 86400,
+        "used": False,
+    },
+    "reset-expired-demo": {
+        "email": "burak@keensafe.local",
+        "expires_at": int(time.time()) - 60,
+        "used": False,
+    },
+}
+RESET_TOKEN_DB = copy.deepcopy(RESET_TOKEN_DEFAULTS)
+
+RECOVERY_CODE_DEFAULTS = {
+    "RECOVERY-DEMO-002": {"user_id": 2, "used": False},
+}
+RECOVERY_CODE_DB = copy.deepcopy(RECOVERY_CODE_DEFAULTS)
+
+RATE_LIMIT_MAX_REQUESTS = 2
+VULNERABLE_XFF_COUNTS: dict[str, int] = {}
+SECURE_CLIENT_IP_COUNTS: dict[str, int] = {}
+
+PAYMENT_TOTAL_DEFAULTS = {2: 0.0}
+PAYMENT_TOTALS = copy.deepcopy(PAYMENT_TOTAL_DEFAULTS)
+PROCESSED_IDEMPOTENCY_KEYS: set[str] = set()
+
+DEMO_INTEGRATION_API_KEY = "lab-demo-api-key"
+CURRENT_PASSWORD_DEFAULTS = {1: "admin-demo-password", 2: "burak-demo-password"}
+CURRENT_PASSWORDS = copy.deepcopy(CURRENT_PASSWORD_DEFAULTS)
+
+
+@app.post("/api/v1/jwt/claims/verify/vulnerable")
+def jwt_claims_vulnerable(payload: TokenRequest):
+    """Validates the signature and normal time checks but ignores iss and aud."""
+    try:
+        decoded = jwt.decode(
+            payload.token,
+            WEAK_SECRET,
+            algorithms=["HS256"],
+            options={"verify_iss": False, "verify_aud": False},
+        )
+        return {"status": "success", "data": decoded, "warning": "iss/aud claim'leri denetlenmedi."}
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token veya imza.")
+
+
+@app.post("/api/v1/jwt/claims/verify/secure")
+def jwt_claims_secure(payload: TokenRequest):
+    try:
+        decoded = jwt.decode(
+            payload.token,
+            WEAK_SECRET,
+            algorithms=["HS256"],
+            issuer=EXPECTED_JWT_ISSUER,
+            audience=EXPECTED_JWT_AUDIENCE,
+            options={"require": ["exp", "iss", "aud"]},
+        )
+        return {"status": "success", "data": decoded, "message": "iss/aud claim'leri doğrulandı."}
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token veya issuer/audience claim'i.")
+
+
+@app.post("/api/v1/jwt/session/verify/vulnerable")
+def jwt_session_vulnerable(payload: TokenRequest):
+    """A valid signed token is accepted even when its jti has been revoked."""
+    try:
+        decoded = jwt.decode(payload.token, WEAK_SECRET, algorithms=["HS256"])
+        return {"status": "success", "data": decoded, "warning": "Oturum iptal listesi kontrol edilmedi."}
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token veya imza.")
+
+
+@app.post("/api/v1/jwt/session/verify/secure")
+def jwt_session_secure(payload: TokenRequest):
+    try:
+        decoded = jwt.decode(
+            payload.token,
+            WEAK_SECRET,
+            algorithms=["HS256"],
+            options={"require": ["exp", "jti"]},
+        )
+        if decoded["jti"] in REVOKED_JTIS:
+            raise HTTPException(status_code=401, detail="Oturum iptal edilmiş.")
+        return {"status": "success", "data": decoded, "message": "Oturum iptal listesi kontrol edildi."}
+    except HTTPException:
+        raise
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token veya imza.")
+
+
+@app.post("/api/v1/auth/reset/consume/vulnerable")
+def reset_consume_vulnerable(payload: ResetTokenConsumeRequest):
+    token_record = RESET_TOKEN_DB.get(payload.token)
+    if not token_record:
+        raise HTTPException(status_code=400, detail="Geçersiz sıfırlama token'ı.")
+    # Vulnerability: expiration and one-time-use state are ignored.
+    return {
+        "status": "success",
+        "email": token_record["email"],
+        "warning": "Token süresi ve daha önce kullanılıp kullanılmadığı doğrulanmadı.",
+    }
+
+
+@app.post("/api/v1/auth/reset/consume/secure")
+def reset_consume_secure(payload: ResetTokenConsumeRequest):
+    token_record = RESET_TOKEN_DB.get(payload.token)
+    if not token_record or token_record["expires_at"] <= int(time.time()) or token_record["used"]:
+        raise HTTPException(status_code=400, detail="Geçersiz, süresi dolmuş veya kullanılmış token.")
+    token_record["used"] = True
+    return {"status": "success", "email": token_record["email"], "message": "Token tek kullanımlık olarak tüketildi."}
+
+
+@app.post("/api/v1/auth/mfa/recovery/vulnerable")
+def mfa_recovery_vulnerable(payload: RecoveryCodeRequest):
+    code_record = RECOVERY_CODE_DB.get(payload.code)
+    if not code_record or code_record["user_id"] != payload.user_id:
+        raise HTTPException(status_code=401, detail="Geçersiz kurtarma kodu.")
+    # Vulnerability: accepted recovery codes are not marked as consumed.
+    return {"status": "success", "user_id": payload.user_id, "warning": "Kurtarma kodu tekrar kullanılabilir."}
+
+
+@app.post("/api/v1/auth/mfa/recovery/secure")
+def mfa_recovery_secure(payload: RecoveryCodeRequest):
+    code_record = RECOVERY_CODE_DB.get(payload.code)
+    if not code_record or code_record["user_id"] != payload.user_id or code_record["used"]:
+        raise HTTPException(status_code=401, detail="Geçersiz veya kullanılmış kurtarma kodu.")
+    code_record["used"] = True
+    return {"status": "success", "user_id": payload.user_id, "message": "Kurtarma kodu tüketildi."}
+
+
+@app.get("/api/v1/catalog/page/vulnerable")
+def catalog_page_vulnerable(limit: int = 20):
+    if limit < 1:
+        raise HTTPException(status_code=400, detail="limit pozitif olmalıdır.")
+    # Demo safety cap prevents large allocations; the requested page size is still unbounded.
+    rows = [{"id": row_id} for row_id in range(1, min(limit, 500) + 1)]
+    return {
+        "status": "success",
+        "requested_limit": limit,
+        "returned_count": len(rows),
+        "warning": "Zafiyet: İstemcinin page size değeri için üst sınır yok.",
+    }
+
+
+@app.get("/api/v1/catalog/page/secure")
+def catalog_page_secure(limit: int = 20):
+    if limit < 1 or limit > 100:
+        raise HTTPException(status_code=400, detail="limit 1 ile 100 arasında olmalıdır.")
+    return {"status": "success", "requested_limit": limit, "returned_count": limit}
+
+
+@app.post("/api/v1/auth/forwarded-limit/vulnerable")
+def forwarded_limit_vulnerable(request: Request):
+    # Vulnerability: caller-controlled X-Forwarded-For selects the rate-limit bucket.
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    client_ip = (
+        forwarded_for.split(",")[0].strip()
+        if forwarded_for
+        else (request.client.host if request.client else "unknown")
+    )
+    count = VULNERABLE_XFF_COUNTS.get(client_ip, 0) + 1
+    VULNERABLE_XFF_COUNTS[client_ip] = count
+    if count > RATE_LIMIT_MAX_REQUESTS:
+        raise HTTPException(status_code=429, detail="Çok fazla istek.")
+    return {"status": "accepted", "rate_limit_key": client_ip}
+
+
+@app.post("/api/v1/auth/forwarded-limit/secure")
+def forwarded_limit_secure(request: Request):
+    # Only the direct peer is trusted here; production deployments must configure trusted proxies.
+    client_ip = request.client.host if request.client else "unknown"
+    count = SECURE_CLIENT_IP_COUNTS.get(client_ip, 0) + 1
+    SECURE_CLIENT_IP_COUNTS[client_ip] = count
+    if count > RATE_LIMIT_MAX_REQUESTS:
+        raise HTTPException(status_code=429, detail="Çok fazla istek.")
+    return {"status": "accepted", "rate_limit_key": client_ip}
+
+
+@app.post("/api/v1/payments/charge/vulnerable")
+def payment_charge_vulnerable(payload: PaymentChargeRequest):
+    if payload.amount <= 0 or not payload.idempotency_key.strip():
+        raise HTTPException(status_code=400, detail="Pozitif tutar ve idempotency key gerekli.")
+    # Vulnerability: key is ignored, so an identical retry charges again.
+    PAYMENT_TOTALS[2] += payload.amount
+    return {"status": "charged", "total_charged": PAYMENT_TOTALS[2], "warning": "Tekrarlı istek ayıklanmadı."}
+
+
+@app.post("/api/v1/payments/charge/secure")
+def payment_charge_secure(payload: PaymentChargeRequest):
+    if payload.amount <= 0 or not payload.idempotency_key.strip():
+        raise HTTPException(status_code=400, detail="Pozitif tutar ve idempotency key gerekli.")
+    if payload.idempotency_key in PROCESSED_IDEMPOTENCY_KEYS:
+        return {"status": "duplicate", "total_charged": PAYMENT_TOTALS[2]}
+    PROCESSED_IDEMPOTENCY_KEYS.add(payload.idempotency_key)
+    PAYMENT_TOTALS[2] += payload.amount
+    return {"status": "charged", "total_charged": PAYMENT_TOTALS[2]}
+
+
+@app.get("/api/v1/integrations/check/vulnerable")
+def integration_key_vulnerable(api_key: str = ""):
+    if api_key != DEMO_INTEGRATION_API_KEY:
+        raise HTTPException(status_code=401, detail="Geçersiz API key.")
+    return {"status": "authorized", "warning": "API key query string üzerinden kabul edildi."}
+
+
+@app.get("/api/v1/integrations/check/secure")
+def integration_key_secure(x_api_key: str = Header(default="", alias="X-API-Key")):
+    if x_api_key != DEMO_INTEGRATION_API_KEY:
+        raise HTTPException(status_code=401, detail="Geçersiz veya eksik API key.")
+    return {"status": "authorized", "message": "API key header üzerinden doğrulandı."}
+
+
+@app.put("/api/v1/users/{target_id}/password/vulnerable")
+def change_password_vulnerable(
+    target_id: int,
+    payload: PasswordChangeRequest,
+    x_authorization: str = Header(..., alias="X-Authorization"),
+):
+    caller_id = _parse_demo_user_id(x_authorization)
+    if caller_id != target_id:
+        raise HTTPException(status_code=403, detail="Yalnızca kendi parolanızı değiştirebilirsiniz.")
+    CURRENT_PASSWORDS[target_id] = payload.new_password
+    return {"status": "changed", "warning": "Mevcut parola yeniden doğrulanmadı."}
+
+
+@app.put("/api/v1/users/{target_id}/password/secure")
+def change_password_secure(
+    target_id: int,
+    payload: PasswordChangeRequest,
+    x_authorization: str = Header(..., alias="X-Authorization"),
+):
+    caller_id = _parse_demo_user_id(x_authorization)
+    if caller_id != target_id:
+        raise HTTPException(status_code=403, detail="Yalnızca kendi parolanızı değiştirebilirsiniz.")
+    if not payload.current_password or payload.current_password != CURRENT_PASSWORDS[target_id]:
+        raise HTTPException(status_code=403, detail="Mevcut parola doğrulanamadı.")
+    CURRENT_PASSWORDS[target_id] = payload.new_password
+    return {"status": "changed", "message": "Mevcut parola doğrulandı."}
+
+
+@app.post("/api/v1/admin/records/vulnerable")
+def method_override_vulnerable(
+    payload: RecordActionRequest,
+    x_authorization: str = Header(..., alias="X-Authorization"),
+    x_http_method_override: str = Header(default="", alias="X-HTTP-Method-Override"),
+):
+    _parse_demo_user_id(x_authorization)
+    effective_method = x_http_method_override.upper() or "POST"
+    if effective_method == "DELETE":
+        return {"status": "deleted", "record_id": payload.record_id, "warning": "Override header yetki kontrolünü aştı."}
+    return {"status": "unchanged", "record_id": payload.record_id}
+
+
+@app.post("/api/v1/admin/records/secure")
+def method_override_secure(
+    payload: RecordActionRequest,
+    x_authorization: str = Header(..., alias="X-Authorization"),
+    x_http_method_override: str = Header(default="", alias="X-HTTP-Method-Override"),
+):
+    if x_http_method_override:
+        raise HTTPException(status_code=400, detail="HTTP method override desteklenmiyor.")
+    caller_id = _parse_demo_user_id(x_authorization)
+    if USERS_DB[caller_id]["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Admin yetkisi gerektirir.")
+    return {"status": "processed", "record_id": payload.record_id}
