@@ -184,6 +184,36 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `POST /api/v1/logging/session/secure`
 - **Description:** Masking sensitive fields such as passwords and API keys before writing application and session log entries.
 
+### 35. Nested Object / Deep Merge Override
+- **Vulnerable:** `PATCH /api/v1/users/{target_id}/settings/vulnerable`
+- **Secure:** `PATCH /api/v1/users/{target_id}/settings/secure`
+- **Description:** The vulnerable endpoint recursively merges client input into nested settings, including protected security fields. The secure endpoint only applies allowlisted profile fields.
+
+### 36. JWT Missing or Expired `exp` Claim
+- **Vulnerable:** `POST /api/v1/jwt/exp/verify/vulnerable`
+- **Secure:** `POST /api/v1/jwt/exp/verify/secure`
+- **Description:** Demonstrates acceptance of tokens without `exp` or with an expired `exp`, then requires and validates the claim in the secure implementation. Both endpoints accept a `{"token":"..."}` JSON body signed with the lab's `WEAK_SECRET` and HS256.
+
+### 37. Batch Endpoint BOLA
+- **Vulnerable:** `POST /api/v1/batch/users/vulnerable`
+- **Secure:** `POST /api/v1/batch/users/secure`
+- **Description:** Both endpoints use the lab's `X-Authorization: Bearer <user_id>` identity simulation. The vulnerable batch endpoint does not check requested object ownership; the secure endpoint rejects a batch containing another user's ID.
+
+### 38. Missing `Content-Type` Validation
+- **Vulnerable:** `POST /api/v1/content-type/check/vulnerable`
+- **Secure:** `POST /api/v1/content-type/check/secure`
+- **Description:** The vulnerable endpoint parses JSON regardless of the request media type. The secure endpoint requires `Content-Type: application/json` and returns HTTP 415 otherwise.
+
+### 39. Account / Reset Enumeration via Distinct Error Messages
+- **Vulnerable:** `POST /api/v1/auth/reset/request/vulnerable`
+- **Secure:** `POST /api/v1/auth/reset/request/secure`
+- **Description:** The vulnerable endpoint returns different responses for registered and unknown email addresses. The secure endpoint always returns the same status and message. Seeded accounts are `admin@keensafe.local` and `burak@keensafe.local`.
+
+### 40. Missing Webhook HMAC Signature Verification
+- **Vulnerable:** `POST /api/v1/webhooks/events/vulnerable`
+- **Secure:** `POST /api/v1/webhooks/events/secure`
+- **Description:** The vulnerable endpoint accepts unsigned events. The secure endpoint validates `X-Webhook-Signature` as `sha256=<hex HMAC-SHA256>` using the demo secret `keensafe-demo-webhook-secret` over the exact raw request body.
+
 ---
 
 ## How to Run
@@ -191,3 +221,18 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 1. Clone the repository and switch to your working branch:
    ```bash
    git checkout <YOUR_BRANCH>
+   ```
+2. Start the API and database:
+   ```bash
+   docker compose up --build
+   ```
+3. Open the interactive API documentation at `http://localhost:8000/docs`.
+
+## Running Tests
+
+Install the development dependencies and run the endpoint behavior tests:
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
