@@ -2846,6 +2846,48 @@ class PolicyDecisionProbe(BaseModel):
     allowed: bool
 
 
+class SupportMessageProbe(BaseModel):
+    message: str
+
+
+class MfaPushApprovalProbe(BaseModel):
+    challenge_id: str
+    approved: bool
+    displayed_number: str
+    entered_number: str
+
+
+class WebAuthnUserVerificationProbe(BaseModel):
+    signature_valid: bool
+    user_verified: bool
+
+
+class GraphQLFragmentCycleProbe(BaseModel):
+    fragments: dict[str, list[str]]
+
+
+class AccountAuthenticationProbe(BaseModel):
+    user_id: int
+
+
+class OAuthRopcProbe(BaseModel):
+    client_id: str
+    username: str
+    password: str
+
+
+class CaptchaLoginProbe(BaseModel):
+    username: str
+    password: str
+    captcha_token: str
+
+
+class DPoPAccessTokenProbe(BaseModel):
+    proof_valid: bool
+    access_token: str
+    ath: str
+
+
 EXPECTED_OIDC_NONCE = "oidc-nonce-demo-001"
 OIDC_NONCE_USED = False
 ALLOWED_OAUTH_REDIRECT_URI = "https://client.keensafe.local/callback"
@@ -2961,6 +3003,23 @@ SAML_EXPECTED_NAMEID_FORMAT = "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAd
 PROXY_IDENTITY_SECRET = "trusted-proxy-identity-demo-secret"
 PROXY_IDENTITIES = {"admin": 1, "burak": 2}
 OAUTH_RESPONSE_ISSUERS = {"oauth-issuer-code-demo": "https://issuer-a.keensafe.local"}
+SUPPORT_MESSAGES_DEFAULTS = {"vulnerable": "", "secure": ""}
+SUPPORT_MESSAGES_DB = copy.deepcopy(SUPPORT_MESSAGES_DEFAULTS)
+MFA_PUSH_DEFAULTS = {
+    "mfa-push-demo": {"expected_number": "42", "approved": False},
+}
+MFA_PUSH_DB = copy.deepcopy(MFA_PUSH_DEFAULTS)
+HSTS_MAX_AGE_SECONDS = 31_536_000
+ACCOUNT_AUTH_DEFAULTS = {1: {"enabled": False}, 2: {"enabled": True}}
+ACCOUNT_AUTH_DB = copy.deepcopy(ACCOUNT_AUTH_DEFAULTS)
+OAUTH_ROPC_CREDENTIALS = {"burak": "legacy-password-demo"}
+CAPTCHA_LOGIN_CREDENTIALS = {"burak": "captcha-password-demo"}
+CAPTCHA_TOKEN_DEFAULTS = {"captcha-demo-valid": {"used": False}}
+CAPTCHA_TOKEN_DB = copy.deepcopy(CAPTCHA_TOKEN_DEFAULTS)
+DPoP_ATH_ACCESS_TOKEN = "dpop-access-token-demo"
+DPoP_EXPECTED_ATH = base64.urlsafe_b64encode(
+    hashlib.sha256(DPoP_ATH_ACCESS_TOKEN.encode()).digest()
+).rstrip(b"=").decode()
 
 
 @app.post("/api/v1/auth/mfa/login/vulnerable")
@@ -4207,6 +4266,195 @@ def password_hash_secure(payload: PasswordEnrollmentProbe):
     password_hash = f"pbkdf2_sha256${iterations}${salt.hex()}${digest.hex()}"
     PASSWORD_HASH_DB[payload.username] = password_hash
     return {"status": "stored", "username": payload.username, "password_hash": password_hash}
+
+
+@app.post("/api/v1/support/messages/vulnerable")
+def support_message_store_vulnerable(payload: SupportMessageProbe):
+    SUPPORT_MESSAGES_DB["vulnerable"] = payload.message
+    return {"status": "stored"}
+
+
+@app.get("/api/v1/support/messages/vulnerable", response_class=HTMLResponse)
+def support_message_view_vulnerable():
+    message = SUPPORT_MESSAGES_DB["vulnerable"]
+    return HTMLResponse(f"<!doctype html><html><body><article>{message}</article></body></html>")
+
+
+@app.post("/api/v1/support/messages/secure")
+def support_message_store_secure(payload: SupportMessageProbe):
+    SUPPORT_MESSAGES_DB["secure"] = payload.message
+    return {"status": "stored"}
+
+
+@app.get("/api/v1/support/messages/secure", response_class=HTMLResponse)
+def support_message_view_secure():
+    message = html.escape(SUPPORT_MESSAGES_DB["secure"], quote=True)
+    return HTMLResponse(f"<!doctype html><html><body><article>{message}</article></body></html>")
+
+
+@app.get("/api/v1/account/transfer-page/vulnerable", response_class=HTMLResponse)
+def account_transfer_page_vulnerable():
+    return HTMLResponse("<!doctype html><html><body><h1>Confirm transfer</h1><button>Confirm</button></body></html>")
+
+
+@app.get("/api/v1/account/transfer-page/secure", response_class=HTMLResponse)
+def account_transfer_page_secure():
+    return HTMLResponse(
+        "<!doctype html><html><body><h1>Confirm transfer</h1><button>Confirm</button></body></html>",
+        headers={
+            "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "frame-ancestors 'none'",
+        },
+    )
+
+
+@app.post("/api/v1/auth/mfa/push/vulnerable")
+def mfa_push_vulnerable(payload: MfaPushApprovalProbe):
+    challenge = MFA_PUSH_DB.get(payload.challenge_id)
+    if not challenge or not payload.approved:
+        raise HTTPException(status_code=401, detail="MFA push onayı geçersiz.")
+    challenge["approved"] = True
+    return {"status": "approved", "warning": "Numara eşleştirmesi denetlenmedi."}
+
+
+@app.post("/api/v1/auth/mfa/push/secure")
+def mfa_push_secure(payload: MfaPushApprovalProbe):
+    challenge = MFA_PUSH_DB.get(payload.challenge_id)
+    if not challenge or challenge["approved"] or not payload.approved:
+        raise HTTPException(status_code=401, detail="MFA push onayı geçersiz veya kullanılmış.")
+    if (
+        payload.displayed_number != challenge["expected_number"]
+        or payload.entered_number != challenge["expected_number"]
+    ):
+        raise HTTPException(status_code=401, detail="MFA push numarası eşleşmiyor.")
+    challenge["approved"] = True
+    return {"status": "approved"}
+
+
+@app.post("/api/v1/auth/webauthn/user-verification/vulnerable")
+def webauthn_user_verification_vulnerable(payload: WebAuthnUserVerificationProbe):
+    if not payload.signature_valid:
+        raise HTTPException(status_code=401, detail="WebAuthn imzası geçersiz.")
+    return {"status": "verified", "warning": "userVerified bayrağı zorunlu tutulmadı."}
+
+
+@app.post("/api/v1/auth/webauthn/user-verification/secure")
+def webauthn_user_verification_secure(payload: WebAuthnUserVerificationProbe):
+    if not payload.signature_valid or not payload.user_verified:
+        raise HTTPException(status_code=401, detail="WebAuthn kullanıcı doğrulaması gerekli.")
+    return {"status": "verified", "user_verified": True}
+
+
+@app.post("/api/v1/graphql/fragments/cycle/vulnerable")
+def graphql_fragment_cycle_vulnerable(payload: GraphQLFragmentCycleProbe):
+    return {"status": "accepted", "fragments": len(payload.fragments), "warning": "Fragment döngüsü kontrol edilmedi."}
+
+
+@app.post("/api/v1/graphql/fragments/cycle/secure")
+def graphql_fragment_cycle_secure(payload: GraphQLFragmentCycleProbe):
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def has_cycle(name: str) -> bool:
+        if name in visiting:
+            return True
+        if name in visited:
+            return False
+        if name not in payload.fragments:
+            return True
+        visiting.add(name)
+        for reference in payload.fragments[name]:
+            if has_cycle(reference):
+                return True
+        visiting.remove(name)
+        visited.add(name)
+        return False
+
+    if any(has_cycle(name) for name in payload.fragments):
+        raise HTTPException(status_code=400, detail="GraphQL fragment döngüsü veya tanımsız referans var.")
+    return {"status": "accepted", "fragments": len(payload.fragments)}
+
+
+@app.get("/api/v1/security/hsts/vulnerable")
+def hsts_vulnerable():
+    response = JSONResponse(content={"status": "ok"})
+    response.headers["Strict-Transport-Security"] = "max-age=0"
+    return response
+
+
+@app.get("/api/v1/security/hsts/secure")
+def hsts_secure():
+    response = JSONResponse(content={"status": "ok"})
+    response.headers["Strict-Transport-Security"] = (
+        f"max-age={HSTS_MAX_AGE_SECONDS}; includeSubDomains; preload"
+    )
+    return response
+
+
+@app.post("/api/v1/auth/account-status/vulnerable")
+def account_status_vulnerable(payload: AccountAuthenticationProbe):
+    if payload.user_id not in ACCOUNT_AUTH_DB:
+        raise HTTPException(status_code=401, detail="Hesap bulunamadı.")
+    return {"status": "authenticated", "user_id": payload.user_id, "warning": "Hesap etkinliği kontrol edilmedi."}
+
+
+@app.post("/api/v1/auth/account-status/secure")
+def account_status_secure(payload: AccountAuthenticationProbe):
+    account = ACCOUNT_AUTH_DB.get(payload.user_id)
+    if not account or not account["enabled"]:
+        raise HTTPException(status_code=401, detail="Hesap devre dışı veya bulunamadı.")
+    return {"status": "authenticated", "user_id": payload.user_id}
+
+
+@app.post("/api/v1/oauth/ropc/vulnerable")
+def oauth_ropc_vulnerable(payload: OAuthRopcProbe):
+    if OAUTH_ROPC_CREDENTIALS.get(payload.username) != payload.password:
+        raise HTTPException(status_code=401, detail="Kullanıcı bilgileri geçersiz.")
+    return {"status": "token_issued", "client_id": payload.client_id, "grant_type": "password", "warning": "Legacy ROPC grant etkin."}
+
+
+@app.post("/api/v1/oauth/ropc/secure")
+def oauth_ropc_secure(payload: OAuthRopcProbe):
+    raise HTTPException(status_code=400, detail="Resource Owner Password Credentials grant desteklenmiyor.")
+
+
+@app.post("/api/v1/auth/captcha/vulnerable")
+def captcha_login_vulnerable(payload: CaptchaLoginProbe):
+    if CAPTCHA_LOGIN_CREDENTIALS.get(payload.username) != payload.password:
+        raise HTTPException(status_code=401, detail="Giriş bilgileri geçersiz.")
+    return {"status": "authenticated", "username": payload.username, "warning": "CAPTCHA token doğrulanmadı."}
+
+
+@app.post("/api/v1/auth/captcha/secure")
+def captcha_login_secure(payload: CaptchaLoginProbe):
+    if CAPTCHA_LOGIN_CREDENTIALS.get(payload.username) != payload.password:
+        raise HTTPException(status_code=401, detail="Giriş bilgileri geçersiz.")
+    token = CAPTCHA_TOKEN_DB.get(payload.captcha_token)
+    if not token or token["used"]:
+        raise HTTPException(status_code=401, detail="CAPTCHA token geçersiz veya kullanılmış.")
+    token["used"] = True
+    return {"status": "authenticated", "username": payload.username}
+
+
+@app.post("/api/v1/oauth/dpop/ath/vulnerable")
+def oauth_dpop_ath_vulnerable(payload: DPoPAccessTokenProbe):
+    if not payload.proof_valid:
+        raise HTTPException(status_code=401, detail="DPoP proof geçersiz.")
+    return {"status": "authorized", "warning": "Proof access token ath claim'iyle bağlanmadı."}
+
+
+@app.post("/api/v1/oauth/dpop/ath/secure")
+def oauth_dpop_ath_secure(payload: DPoPAccessTokenProbe):
+    calculated_ath = base64.urlsafe_b64encode(
+        hashlib.sha256(payload.access_token.encode()).digest()
+    ).rstrip(b"=").decode()
+    if (
+        not payload.proof_valid
+        or payload.access_token != DPoP_ATH_ACCESS_TOKEN
+        or not hmac.compare_digest(payload.ath, calculated_ath)
+    ):
+        raise HTTPException(status_code=401, detail="DPoP ath claim'i access token ile eşleşmiyor.")
+    return {"status": "authorized"}
 
 
 @app.post("/api/v1/oauth/device/approve/vulnerable")

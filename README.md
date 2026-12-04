@@ -714,6 +714,56 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `POST /api/v1/authorization/policy/secure`
 - **Description:** The vulnerable route authorizes requests when its policy service is unavailable. The secure route fails closed and returns an error instead of granting access.
 
+### 141. Stored XSS in Support Messages
+- **Vulnerable:** `POST, GET /api/v1/support/messages/vulnerable`
+- **Secure:** `POST, GET /api/v1/support/messages/secure`
+- **Description:** The vulnerable support-message view renders stored text as HTML. The secure view HTML-escapes the stored content before rendering.
+
+### 142. Clickjacking on Transfer Page
+- **Vulnerable:** `GET /api/v1/account/transfer-page/vulnerable`
+- **Secure:** `GET /api/v1/account/transfer-page/secure`
+- **Description:** The vulnerable page can be embedded in a hostile frame. The secure page sets `X-Frame-Options: DENY` and CSP `frame-ancestors 'none'`.
+
+### 143. MFA Push Number Matching Missing
+- **Vulnerable:** `POST /api/v1/auth/mfa/push/vulnerable`
+- **Secure:** `POST /api/v1/auth/mfa/push/secure`
+- **Description:** The vulnerable route accepts an approval without matching the number shown on the login request. The secure route checks the displayed and entered numbers and consumes the challenge once. Demo challenge: `mfa-push-demo`, number `42`.
+
+### 144. WebAuthn User Verification Flag Ignored
+- **Vulnerable:** `POST /api/v1/auth/webauthn/user-verification/vulnerable`
+- **Secure:** `POST /api/v1/auth/webauthn/user-verification/secure`
+- **Description:** The vulnerable route accepts a valid signature even when the authenticator did not verify the user. The secure route requires the `user_verified` flag.
+
+### 145. GraphQL Fragment Cycle Not Detected
+- **Vulnerable:** `POST /api/v1/graphql/fragments/cycle/vulnerable`
+- **Secure:** `POST /api/v1/graphql/fragments/cycle/secure`
+- **Description:** The vulnerable route accepts cyclic fragment references that can cause recursive expansion. The secure route rejects cycles and undefined fragment references.
+
+### 146. HSTS Disabled by Zero Max-Age
+- **Vulnerable:** `GET /api/v1/security/hsts/vulnerable`
+- **Secure:** `GET /api/v1/security/hsts/secure`
+- **Description:** The vulnerable response sends `Strict-Transport-Security: max-age=0`, disabling HSTS. The secure response uses a one-year max age with subdomains.
+
+### 147. Disabled Account Still Authenticates
+- **Vulnerable:** `POST /api/v1/auth/account-status/vulnerable`
+- **Secure:** `POST /api/v1/auth/account-status/secure`
+- **Description:** The vulnerable route accepts an existing account without checking whether it is enabled. The secure route rejects disabled accounts. Demo account `1` is disabled; account `2` is enabled.
+
+### 148. OAuth Resource Owner Password Grant Enabled
+- **Vulnerable:** `POST /api/v1/oauth/ropc/vulnerable`
+- **Secure:** `POST /api/v1/oauth/ropc/secure`
+- **Description:** The vulnerable token endpoint issues credentials through the legacy Resource Owner Password Credentials grant. The secure endpoint rejects this grant. Demo credentials: `burak` / `legacy-password-demo`.
+
+### 149. CAPTCHA Verification Missing or Replayable
+- **Vulnerable:** `POST /api/v1/auth/captcha/vulnerable`
+- **Secure:** `POST /api/v1/auth/captcha/secure`
+- **Description:** The vulnerable route ignores the CAPTCHA token. The secure route requires a valid, unused token and consumes it after successful verification. Demo token: `captcha-demo-valid`.
+
+### 150. DPoP Access Token Hash (`ath`) Not Checked
+- **Vulnerable:** `POST /api/v1/oauth/dpop/ath/vulnerable`
+- **Secure:** `POST /api/v1/oauth/dpop/ath/secure`
+- **Description:** The vulnerable route does not bind the proof to the presented access token. The secure route verifies the `ath` claim against the token hash. Demo token: `dpop-access-token-demo`.
+
 ---
 
 ## How to Run
