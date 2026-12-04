@@ -2157,3 +2157,170 @@ def api_key_rotate_secure(payload: ApiKeyRotationRequest):
     # Replace the old key atomically so it cannot be used after rotation.
     API_KEY_STORE[payload.user_id] = {payload.new_key}
     return {"status": "rotated", "active_keys": [payload.new_key], "message": "Eski key iptal edildi."}
+
+
+# Five additional API security lab scenarios (56-60)
+# ---------------------------------------------------------
+
+class OAuthCodeExchangeRequest(BaseModel):
+    code: str
+
+
+class AccountRegistrationRequest(BaseModel):
+    email: str
+
+
+class GraphQLBatchRequest(BaseModel):
+    queries: list[str]
+
+
+OAUTH_AUTH_CODE_DEFAULTS = {"oauth-code-demo-001": {"used": False}}
+OAUTH_AUTH_CODE_DB = copy.deepcopy(OAUTH_AUTH_CODE_DEFAULTS)
+
+OAUTH_REPORTS_SCOPE = "reports:export"
+
+ACCOUNT_EMAILS_DEFAULTS = {"admin@keensafe.local", "burak@keensafe.local"}
+ACCOUNT_EMAILS = copy.deepcopy(ACCOUNT_EMAILS_DEFAULTS)
+
+WEBHOOK_REPLAY_SECRET = "keensafe-webhook-replay-demo-secret"
+PROCESSED_WEBHOOK_EVENT_IDS: set[str] = set()
+
+
+@app.post("/api/v1/oauth/exchange/vulnerable")
+def oauth_exchange_vulnerable(payload: OAuthCodeExchangeRequest):
+    if payload.code not in OAUTH_AUTH_CODE_DB:
+        raise HTTPException(status_code=400, detail="Geçersiz authorization code.")
+    # Vulnerability: a valid authorization code is not consumed after exchange.
+    return {
+        "status": "success",
+        "access_token": f"vuln-token-for-{payload.code}",
+        "warning": "Authorization code tekrar kullanılabilir.",
+    }
+
+
+@app.post("/api/v1/oauth/exchange/secure")
+def oauth_exchange_secure(payload: OAuthCodeExchangeRequest):
+    code_record = OAUTH_AUTH_CODE_DB.get(payload.code)
+    if not code_record or code_record["used"]:
+        raise HTTPException(status_code=400, detail="Geçersiz veya kullanılmış authorization code.")
+    code_record["used"] = True
+    return {"status": "success", "access_token": f"secure-token-for-{payload.code}"}
+
+
+@app.post("/api/v1/oauth/reports/vulnerable")
+def oauth_reports_vulnerable(payload: TokenRequest):
+    try:
+        claims = jwt.decode(
+            payload.token,
+            WEAK_SECRET,
+            algorithms=["HS256"],
+            options={"verify_aud": False},
+        )
+        return {
+            "status": "exported",
+            "sub": claims.get("sub"),
+            "warning": "OAuth scope kontrol edilmedi.",
+        }
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz access token.")
+
+
+@app.post("/api/v1/oauth/reports/secure")
+def oauth_reports_secure(payload: TokenRequest):
+    try:
+        claims = jwt.decode(
+            payload.token,
+            WEAK_SECRET,
+            algorithms=["HS256"],
+            options={"require": ["exp", "sub", "scope"], "verify_aud": False},
+        )
+        scopes = set(claims["scope"].split())
+        if OAUTH_REPORTS_SCOPE not in scopes:
+            raise HTTPException(status_code=403, detail="reports:export scope gerekli.")
+        return {"status": "exported", "sub": claims["sub"]}
+    except HTTPException:
+        raise
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz access token.")
+
+
+@app.post("/api/v1/auth/register/email/vulnerable")
+def register_email_vulnerable(payload: AccountRegistrationRequest):
+    if payload.email in ACCOUNT_EMAILS:
+        raise HTTPException(status_code=409, detail="E-posta zaten kayıtlı.")
+    # Vulnerability: uniqueness comparison is case-sensitive and does not canonicalize input.
+    ACCOUNT_EMAILS.add(payload.email)
+    return {"status": "registered", "email": payload.email, "warning": "E-posta normalize edilmedi."}
+
+
+@app.post("/api/v1/auth/register/email/secure")
+def register_email_secure(payload: AccountRegistrationRequest):
+    canonical_email = payload.email.strip().casefold()
+    if not canonical_email or canonical_email in {email.casefold() for email in ACCOUNT_EMAILS}:
+        raise HTTPException(status_code=409, detail="E-posta zaten kayıtlı veya geçersiz.")
+    ACCOUNT_EMAILS.add(canonical_email)
+    return {"status": "registered", "email": canonical_email}
+
+
+@app.post("/api/v1/webhooks/replay/vulnerable")
+async def webhook_replay_vulnerable(
+    request: Request,
+    x_webhook_signature: str = Header(default="", alias="X-Webhook-Signature"),
+):
+    raw_body = await request.body()
+    expected = "sha256=" + hmac.new(
+        WEBHOOK_REPLAY_SECRET.encode("utf-8"), raw_body, hashlib.sha256
+    ).hexdigest()
+    if not x_webhook_signature or not hmac.compare_digest(x_webhook_signature, expected):
+        raise HTTPException(status_code=401, detail="Geçersiz webhook imzası.")
+    body = await _read_json_object(request)
+    # Vulnerability: authentic signatures are accepted repeatedly; no freshness or replay ID check.
+    return {"status": "accepted", "event_id": body.get("event_id"), "warning": "Webhook tekrar oynatılabilir."}
+
+
+@app.post("/api/v1/webhooks/replay/secure")
+async def webhook_replay_secure(
+    request: Request,
+    x_webhook_signature: str = Header(default="", alias="X-Webhook-Signature"),
+    x_webhook_timestamp: str = Header(default="", alias="X-Webhook-Timestamp"),
+):
+    raw_body = await request.body()
+    try:
+        timestamp = int(x_webhook_timestamp)
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Webhook timestamp eksik veya geçersiz.")
+    if abs(int(time.time()) - timestamp) > 300:
+        raise HTTPException(status_code=401, detail="Webhook timestamp zaman penceresi dışında.")
+    signed_content = x_webhook_timestamp.encode("ascii") + b"." + raw_body
+    expected = "sha256=" + hmac.new(
+        WEBHOOK_REPLAY_SECRET.encode("utf-8"), signed_content, hashlib.sha256
+    ).hexdigest()
+    if not x_webhook_signature or not hmac.compare_digest(x_webhook_signature, expected):
+        raise HTTPException(status_code=401, detail="Geçersiz webhook imzası.")
+    body = await _read_json_object(request)
+    event_id = body.get("event_id")
+    if not isinstance(event_id, str) or not event_id:
+        raise HTTPException(status_code=400, detail="event_id zorunludur.")
+    if event_id in PROCESSED_WEBHOOK_EVENT_IDS:
+        raise HTTPException(status_code=409, detail="Webhook olayı daha önce işlendi.")
+    PROCESSED_WEBHOOK_EVENT_IDS.add(event_id)
+    return {"status": "accepted", "event_id": event_id, "message": "İmza ve tekrar oynatma kontrol edildi."}
+
+
+@app.post("/api/v1/graphql/batch/vulnerable")
+def graphql_batch_vulnerable(payload: GraphQLBatchRequest):
+    if not payload.queries:
+        raise HTTPException(status_code=400, detail="En az bir sorgu gerekli.")
+    # This simulator records fan-out without executing expensive database resolvers.
+    return {
+        "status": "accepted",
+        "query_count": len(payload.queries),
+        "warning": "Sorgu batch boyutu için üst sınır yok.",
+    }
+
+
+@app.post("/api/v1/graphql/batch/secure")
+def graphql_batch_secure(payload: GraphQLBatchRequest):
+    if not 1 <= len(payload.queries) <= 10:
+        raise HTTPException(status_code=413, detail="Batch başına en fazla 10 sorgu gönderilebilir.")
+    return {"status": "accepted", "query_count": len(payload.queries)}

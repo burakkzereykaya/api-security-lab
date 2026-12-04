@@ -289,6 +289,31 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `POST /api/v1/auth/api-key/rotate/secure`
 - **Description:** The vulnerable rotation adds a new key but leaves the old key active. The secure endpoint replaces the active key set and invalidates the old key.
 
+### 56. OAuth Authorization Code Replay
+- **Vulnerable:** `POST /api/v1/oauth/exchange/vulnerable`
+- **Secure:** `POST /api/v1/oauth/exchange/secure`
+- **Description:** The vulnerable token exchange accepts a demo authorization code repeatedly. The secure endpoint consumes it after one exchange. Demo code: `oauth-code-demo-001`.
+
+### 57. OAuth Scope Enforcement Missing
+- **Vulnerable:** `POST /api/v1/oauth/reports/vulnerable`
+- **Secure:** `POST /api/v1/oauth/reports/secure`
+- **Description:** The vulnerable endpoint accepts any validly signed access token. The secure endpoint requires the `reports:export` scope.
+
+### 58. Email Case-Normalization Bypass
+- **Vulnerable:** `POST /api/v1/auth/register/email/vulnerable`
+- **Secure:** `POST /api/v1/auth/register/email/secure`
+- **Description:** The vulnerable registration check treats differently cased versions of an email as separate accounts. The secure endpoint trims and case-folds addresses before checking uniqueness.
+
+### 59. Signed Webhook Replay
+- **Vulnerable:** `POST /api/v1/webhooks/replay/vulnerable`
+- **Secure:** `POST /api/v1/webhooks/replay/secure`
+- **Description:** Both endpoints verify an HMAC, but the vulnerable endpoint accepts the same signed event repeatedly. The secure endpoint signs the timestamp and body, enforces a five-minute window, and rejects repeated `event_id` values. Demo secret: `keensafe-webhook-replay-demo-secret`.
+
+### 60. GraphQL Batch Amplification
+- **Vulnerable:** `POST /api/v1/graphql/batch/vulnerable`
+- **Secure:** `POST /api/v1/graphql/batch/secure`
+- **Description:** The vulnerable endpoint accepts arbitrarily large query batches. The secure endpoint limits each batch to 10 queries; the lab simulates resolver fan-out without running database queries.
+
 ---
 
 ## How to Run
