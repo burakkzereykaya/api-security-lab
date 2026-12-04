@@ -8,7 +8,7 @@ import jwt
 import os
 import subprocess
 import ipaddress
-from fastapi.responses import RedirectResponse,PlainTextResponse,JSONResponse
+from fastapi.responses import RedirectResponse,PlainTextResponse,JSONResponse,HTMLResponse,Response
 import pickle
 import base64
 import re
@@ -26,6 +26,7 @@ import json
 import tempfile
 import gzip
 import zlib
+import html
 from typing import Optional
 from typing import Any
 from datetime import datetime, timezone
@@ -2724,6 +2725,35 @@ class PasswordHistoryRequest(BaseModel):
     new_password: str
 
 
+class CsrfEmailChangeRequest(BaseModel):
+    new_email: str
+    csrf_token: str
+
+
+class TotpVerifyRequest(BaseModel):
+    code: str
+
+
+class RefreshRotationRequest(BaseModel):
+    refresh_token: str
+
+
+class OAuthCodeClientProbe(BaseModel):
+    code: str
+    client_id: str
+
+
+class SessionValidationProbe(BaseModel):
+    session_token: str
+
+
+class OIDCAuthorizedPartyProbe(BaseModel):
+    subject: str
+    client_id: str
+    audiences: list[str]
+    azp: Optional[str] = None
+
+
 EXPECTED_OIDC_NONCE = "oidc-nonce-demo-001"
 OIDC_NONCE_USED = False
 ALLOWED_OAUTH_REDIRECT_URI = "https://client.keensafe.local/callback"
@@ -2777,6 +2807,25 @@ MAGIC_LINK_DB = copy.deepcopy(MAGIC_LINK_DEFAULTS)
 API_KEY_ENV_BINDINGS = {"prod-only-demo-key": "production", "staging-demo-key": "staging"}
 PASSWORD_HISTORY_DEFAULTS = {2: ["burak-old-password", "burak-current-password"]}
 PASSWORD_HISTORY_DB = copy.deepcopy(PASSWORD_HISTORY_DEFAULTS)
+CSRF_SESSION_SECRET = "csrf-session-binding-demo-secret"
+CSRF_GLOBAL_TOKEN = "csrf-static-demo-token"
+CSRF_SESSION_USERS = {"session-user-2": 2, "session-admin-1": 1}
+CSRF_EMAIL_DEFAULTS = {1: "admin@keensafe.local", 2: "burak@keensafe.local"}
+CSRF_EMAIL_DB = copy.deepcopy(CSRF_EMAIL_DEFAULTS)
+TOTP_CODE_BINDINGS = {2: "654321"}
+TOTP_USED_CODES: set[tuple[int, str]] = set()
+PRIVATE_REPORTS = {1: {"email": "admin@keensafe.local", "balance": 1250}, 2: {"email": "burak@keensafe.local", "balance": 275}}
+REFRESH_ROTATION_DEFAULTS = {
+    "refresh-rotation-demo": {"user_id": 2, "active": True},
+}
+REFRESH_ROTATION_DB = copy.deepcopy(REFRESH_ROTATION_DEFAULTS)
+OAUTH_CODE_CLIENT_BINDINGS = {"oauth-code-client-demo": "keensafe-mobile"}
+SESSION_TOKEN_DEFAULTS = {
+    "expired-session-demo": {"user_id": 2, "expires_at": 0},
+    "active-session-demo": {"user_id": 2, "expires_at": int(time.time()) + 3600},
+}
+SESSION_TOKEN_DB = copy.deepcopy(SESSION_TOKEN_DEFAULTS)
+OIDC_EXPECTED_CLIENT_ID = "keensafe-web"
 
 
 @app.post("/api/v1/auth/mfa/login/vulnerable")
@@ -3619,3 +3668,194 @@ def password_history_secure(
     history.append(payload.new_password)
     PASSWORD_HISTORY_DB[target_id] = history[-5:]
     return {"status": "changed"}
+
+
+@app.put("/api/v1/users/{target_id}/email/csrf/vulnerable")
+def csrf_email_change_vulnerable(
+    target_id: int,
+    payload: CsrfEmailChangeRequest,
+    session_id: str = Cookie(..., alias="session_id"),
+):
+    if CSRF_SESSION_USERS.get(session_id) != target_id:
+        raise HTTPException(status_code=403, detail="Oturum bu kullanıcıya ait değil.")
+    if not hmac.compare_digest(payload.csrf_token, CSRF_GLOBAL_TOKEN):
+        raise HTTPException(status_code=403, detail="CSRF token geçersiz.")
+    CSRF_EMAIL_DB[target_id] = payload.new_email
+    return {"status": "updated", "email": payload.new_email, "warning": "Token oturuma bağlı değil."}
+
+
+@app.put("/api/v1/users/{target_id}/email/csrf/secure")
+def csrf_email_change_secure(
+    target_id: int,
+    payload: CsrfEmailChangeRequest,
+    session_id: str = Cookie(..., alias="session_id"),
+):
+    if CSRF_SESSION_USERS.get(session_id) != target_id:
+        raise HTTPException(status_code=403, detail="Oturum bu kullanıcıya ait değil.")
+    expected = hmac.new(
+        CSRF_SESSION_SECRET.encode(), session_id.encode(), hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(payload.csrf_token, expected):
+        raise HTTPException(status_code=403, detail="CSRF token oturumla eşleşmiyor.")
+    CSRF_EMAIL_DB[target_id] = payload.new_email
+    return {"status": "updated", "email": payload.new_email}
+
+
+@app.post("/api/v1/auth/totp/vulnerable")
+def totp_verify_vulnerable(
+    payload: TotpVerifyRequest,
+    authorization: str = Header(..., alias="Authorization"),
+):
+    user_id = _parse_demo_user_id(authorization)
+    if TOTP_CODE_BINDINGS.get(user_id) != payload.code:
+        raise HTTPException(status_code=401, detail="TOTP kodu geçersiz.")
+    return {"status": "verified", "user_id": user_id, "warning": "Kod tekrar kullanımına karşı korunmuyor."}
+
+
+@app.post("/api/v1/auth/totp/secure")
+def totp_verify_secure(
+    payload: TotpVerifyRequest,
+    authorization: str = Header(..., alias="Authorization"),
+):
+    user_id = _parse_demo_user_id(authorization)
+    code_key = (user_id, payload.code)
+    if TOTP_CODE_BINDINGS.get(user_id) != payload.code:
+        raise HTTPException(status_code=401, detail="TOTP kodu geçersiz.")
+    if code_key in TOTP_USED_CODES:
+        raise HTTPException(status_code=409, detail="Bu TOTP kodu daha önce kullanıldı.")
+    TOTP_USED_CODES.add(code_key)
+    return {"status": "verified", "user_id": user_id}
+
+
+@app.get("/api/v1/reports/private/cache/vulnerable")
+def private_report_cache_vulnerable(authorization: str = Header(..., alias="Authorization")):
+    user_id = _parse_demo_user_id(authorization)
+    response = JSONResponse(content={"user_id": user_id, "report": PRIVATE_REPORTS[user_id]})
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return response
+
+
+@app.get("/api/v1/reports/private/cache/secure")
+def private_report_cache_secure(authorization: str = Header(..., alias="Authorization")):
+    user_id = _parse_demo_user_id(authorization)
+    response = JSONResponse(content={"user_id": user_id, "report": PRIVATE_REPORTS[user_id]})
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@app.get("/api/v1/reports/export/html/vulnerable", response_class=HTMLResponse)
+def html_export_vulnerable(display_name: str = "guest"):
+    return HTMLResponse(f"<!doctype html><html><body><h1>Report for {display_name}</h1></body></html>")
+
+
+@app.get("/api/v1/reports/export/html/secure", response_class=HTMLResponse)
+def html_export_secure(display_name: str = "guest"):
+    safe_name = html.escape(display_name, quote=True)
+    return HTMLResponse(f"<!doctype html><html><body><h1>Report for {safe_name}</h1></body></html>")
+
+
+@app.post("/api/v1/oauth/refresh-rotation/vulnerable")
+def oauth_refresh_rotation_vulnerable(payload: RefreshRotationRequest):
+    record = REFRESH_ROTATION_DB.get(payload.refresh_token)
+    if not record or not record["active"]:
+        raise HTTPException(status_code=401, detail="Refresh token geçersiz.")
+    return {
+        "status": "refreshed",
+        "user_id": record["user_id"],
+        "refresh_token": payload.refresh_token,
+        "warning": "Refresh token rotate edilmedi.",
+    }
+
+
+@app.post("/api/v1/oauth/refresh-rotation/secure")
+def oauth_refresh_rotation_secure(payload: RefreshRotationRequest):
+    record = REFRESH_ROTATION_DB.get(payload.refresh_token)
+    if not record or not record["active"]:
+        raise HTTPException(status_code=401, detail="Refresh token geçersiz veya tekrar kullanıldı.")
+    record["active"] = False
+    replacement = "refresh-rotation-demo-next"
+    REFRESH_ROTATION_DB[replacement] = {"user_id": record["user_id"], "active": True}
+    return {"status": "refreshed", "user_id": record["user_id"], "refresh_token": replacement}
+
+
+@app.post("/api/v1/oauth/code/client/vulnerable")
+def oauth_code_client_vulnerable(payload: OAuthCodeClientProbe):
+    if payload.code not in OAUTH_CODE_CLIENT_BINDINGS:
+        raise HTTPException(status_code=400, detail="Authorization code geçersiz.")
+    return {
+        "status": "exchanged",
+        "client_id": payload.client_id,
+        "warning": "Code'un bağlı olduğu client doğrulanmadı.",
+    }
+
+
+@app.post("/api/v1/oauth/code/client/secure")
+def oauth_code_client_secure(payload: OAuthCodeClientProbe):
+    bound_client = OAUTH_CODE_CLIENT_BINDINGS.get(payload.code)
+    if not bound_client or not hmac.compare_digest(bound_client, payload.client_id):
+        raise HTTPException(status_code=401, detail="Authorization code bu client'a ait değil.")
+    return {"status": "exchanged", "client_id": bound_client}
+
+
+@app.get("/api/v1/reports/download/header/vulnerable")
+def download_header_vulnerable(filename: str = "report.txt"):
+    disposition = f'attachment; filename="{filename}"'
+    return Response(content=b"demo report", media_type="application/octet-stream", headers={"Content-Disposition": disposition})
+
+
+@app.get("/api/v1/reports/download/header/secure")
+def download_header_secure(filename: str = "report.txt"):
+    safe_filename = re.sub(r'[\r\n\x00"\\]', "_", filename)
+    disposition = f'attachment; filename="{safe_filename}"'
+    return Response(content=b"demo report", media_type="application/octet-stream", headers={"Content-Disposition": disposition})
+
+
+@app.post("/api/v1/sessions/validate/vulnerable")
+def session_validate_vulnerable(payload: SessionValidationProbe):
+    record = SESSION_TOKEN_DB.get(payload.session_token)
+    if not record:
+        raise HTTPException(status_code=401, detail="Oturum geçersiz.")
+    return {"status": "authenticated", "user_id": record["user_id"], "warning": "Oturum süresi kontrol edilmedi."}
+
+
+@app.post("/api/v1/sessions/validate/secure")
+def session_validate_secure(payload: SessionValidationProbe):
+    record = SESSION_TOKEN_DB.get(payload.session_token)
+    if not record or record["expires_at"] <= int(time.time()):
+        raise HTTPException(status_code=401, detail="Oturum geçersiz veya süresi dolmuş.")
+    return {"status": "authenticated", "user_id": record["user_id"]}
+
+
+@app.get("/api/v1/auth/reset/landing/vulnerable", response_class=HTMLResponse)
+def reset_landing_vulnerable(token: str):
+    return HTMLResponse(
+        "<!doctype html><html><body><h1>Reset password</h1>"
+        "<img src=\"https://metrics.attacker.test/pixel\"></body></html>",
+        headers={"Referrer-Policy": "unsafe-url"},
+    )
+
+
+@app.get("/api/v1/auth/reset/landing/secure", response_class=HTMLResponse)
+def reset_landing_secure(token: str):
+    return HTMLResponse(
+        "<!doctype html><html><body><h1>Reset password</h1></body></html>",
+        headers={"Referrer-Policy": "no-referrer"},
+    )
+
+
+@app.post("/api/v1/oidc/authorized-party/vulnerable")
+def oidc_authorized_party_vulnerable(payload: OIDCAuthorizedPartyProbe):
+    if OIDC_EXPECTED_CLIENT_ID not in payload.audiences or payload.client_id != OIDC_EXPECTED_CLIENT_ID:
+        raise HTTPException(status_code=401, detail="ID token audience geçersiz.")
+    return {"status": "authenticated", "subject": payload.subject, "warning": "Çoklu audience için azp doğrulanmadı."}
+
+
+@app.post("/api/v1/oidc/authorized-party/secure")
+def oidc_authorized_party_secure(payload: OIDCAuthorizedPartyProbe):
+    if OIDC_EXPECTED_CLIENT_ID not in payload.audiences or payload.client_id != OIDC_EXPECTED_CLIENT_ID:
+        raise HTTPException(status_code=401, detail="ID token audience geçersiz.")
+    if (len(payload.audiences) > 1 and payload.azp != payload.client_id) or (
+        payload.azp is not None and payload.azp != payload.client_id
+    ):
+        raise HTTPException(status_code=401, detail="ID token azp claim'i istemciyle eşleşmiyor.")
+    return {"status": "authenticated", "subject": payload.subject, "azp": payload.client_id}

@@ -564,6 +564,56 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `PUT /api/v1/users/{target_id}/password-history/secure`
 - **Description:** The vulnerable route allows reuse of a recent password. The secure route blocks passwords in its five-entry history. Demo user: `2` with `X-Authorization: Bearer 2`.
 
+### 111. CSRF Token Not Bound to Session
+- **Vulnerable:** `PUT /api/v1/users/{target_id}/email/csrf/vulnerable`
+- **Secure:** `PUT /api/v1/users/{target_id}/email/csrf/secure`
+- **Description:** The vulnerable endpoint accepts a static CSRF token across sessions. The secure endpoint derives and checks a token bound to the session cookie.
+
+### 112. TOTP Code Replay
+- **Vulnerable:** `POST /api/v1/auth/totp/vulnerable`
+- **Secure:** `POST /api/v1/auth/totp/secure`
+- **Description:** The vulnerable route accepts the same configured TOTP code more than once. The secure route rejects a code already used by that account. Demo code for user `2`: `654321`.
+
+### 113. Private API Response Cacheable
+- **Vulnerable:** `GET /api/v1/reports/private/cache/vulnerable`
+- **Secure:** `GET /api/v1/reports/private/cache/secure`
+- **Description:** The vulnerable endpoint marks authenticated account data as publicly cacheable. The secure endpoint sends `Cache-Control: private, no-store`.
+
+### 114. Reflected XSS in HTML Report
+- **Vulnerable:** `GET /api/v1/reports/export/html/vulnerable`
+- **Secure:** `GET /api/v1/reports/export/html/secure`
+- **Description:** The vulnerable HTML export inserts a display name without escaping. The secure endpoint HTML-escapes the value before rendering it.
+
+### 115. OAuth Refresh Token Rotation Missing
+- **Vulnerable:** `POST /api/v1/oauth/refresh-rotation/vulnerable`
+- **Secure:** `POST /api/v1/oauth/refresh-rotation/secure`
+- **Description:** The vulnerable endpoint leaves a successfully used refresh token active. The secure endpoint consumes it and issues a replacement, rejecting replay. Demo token: `refresh-rotation-demo`.
+
+### 116. OAuth Authorization Code Client Binding Missing
+- **Vulnerable:** `POST /api/v1/oauth/code/client/vulnerable`
+- **Secure:** `POST /api/v1/oauth/code/client/secure`
+- **Description:** The vulnerable endpoint exchanges a code for any submitted client ID. The secure endpoint checks the client to which the code was issued. Demo code is bound to `keensafe-mobile`.
+
+### 117. CRLF Injection in Download Header
+- **Vulnerable:** `GET /api/v1/reports/download/header/vulnerable`
+- **Secure:** `GET /api/v1/reports/download/header/secure`
+- **Description:** The vulnerable endpoint places a filename directly into `Content-Disposition`. The secure endpoint strips CR, LF, NUL, quotes, and backslashes before building the header.
+
+### 118. Session Expiration Not Enforced
+- **Vulnerable:** `POST /api/v1/sessions/validate/vulnerable`
+- **Secure:** `POST /api/v1/sessions/validate/secure`
+- **Description:** The vulnerable route accepts a known session after its expiry. The secure route checks the expiration timestamp. Demo tokens: `expired-session-demo` and `active-session-demo`.
+
+### 119. Password Reset Token Leaked via Referer
+- **Vulnerable:** `GET /api/v1/auth/reset/landing/vulnerable`
+- **Secure:** `GET /api/v1/auth/reset/landing/secure`
+- **Description:** The vulnerable reset page loads a third-party resource while allowing the full URL to be sent as a referrer. The secure page uses `Referrer-Policy: no-referrer` and loads no third-party resource.
+
+### 120. OIDC `azp` Claim Not Validated
+- **Vulnerable:** `POST /api/v1/oidc/authorized-party/vulnerable`
+- **Secure:** `POST /api/v1/oidc/authorized-party/secure`
+- **Description:** The vulnerable demonstration accepts a multi-audience ID token without matching its authorized-party claim to the client. The secure route validates `azp` for multiple audiences.
+
 ---
 
 ## How to Run
