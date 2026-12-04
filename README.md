@@ -464,6 +464,56 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `POST /api/v1/referrals/claim/secure`
 - **Description:** The vulnerable endpoint allows self-referrals and repeated bonus claims. The secure endpoint blocks both cases.
 
+### 91. Password Reset Token Not Bound to Account
+- **Vulnerable:** `POST /api/v1/auth/reset/for-user/vulnerable`
+- **Secure:** `POST /api/v1/auth/reset/for-user/secure`
+- **Description:** The vulnerable endpoint lets a valid reset token target another user ID. The secure endpoint checks that the token's email matches the target account and consumes the token.
+
+### 92. OAuth Refresh Token Client Binding Missing
+- **Vulnerable:** `POST /api/v1/oauth/refresh/vulnerable`
+- **Secure:** `POST /api/v1/oauth/refresh/secure`
+- **Description:** The vulnerable endpoint accepts a refresh token with any client ID. The secure endpoint verifies the token is bound to that client. Demo token: `refresh-demo-user-2`, bound to `keensafe-web`.
+
+### 93. JWT Untrusted `jku` Key Source
+- **Vulnerable:** `POST /api/v1/jwt/jku/verify/vulnerable`
+- **Secure:** `POST /api/v1/jwt/jku/verify/secure`
+- **Description:** The vulnerable verifier trusts an untrusted `jku` header URL mapped to an in-memory demo key. The secure verifier rejects external key URLs; it performs no network requests.
+
+### 94. SAML Destination Validation Missing
+- **Vulnerable:** `POST /api/v1/saml/destination/vulnerable`
+- **Secure:** `POST /api/v1/saml/destination/secure`
+- **Description:** The vulnerable endpoint accepts signed assertions for another destination. The secure endpoint requires `https://keensafe.local/saml/acs`.
+
+### 95. Duplicate JSON Key Parser Differential
+- **Vulnerable:** `POST /api/v1/json/duplicate-keys/vulnerable`
+- **Secure:** `POST /api/v1/json/duplicate-keys/secure`
+- **Description:** The vulnerable endpoint silently accepts duplicate object keys, whose meaning can differ between parsers. The secure endpoint rejects duplicate keys.
+
+### 96. Zip Slip Archive Path Traversal
+- **Vulnerable:** `POST /api/v1/archive/extract/vulnerable`
+- **Secure:** `POST /api/v1/archive/extract/secure`
+- **Description:** The vulnerable simulator resolves archive entry paths without checking the extraction root. The secure endpoint rejects traversal and absolute paths; neither route writes files to disk.
+
+### 97. Webhook Event Type Authorization Missing
+- **Vulnerable:** `POST /api/v1/webhooks/action/vulnerable`
+- **Secure:** `POST /api/v1/webhooks/action/secure`
+- **Description:** Both endpoints verify an HMAC, but the vulnerable endpoint accepts any signed event type. The secure endpoint allows only `invoice.paid` and `order.shipped`.
+
+### 98. Public Object ACL Accepted
+- **Vulnerable:** `POST /api/v1/storage/object/vulnerable`
+- **Secure:** `POST /api/v1/storage/object/secure`
+- **Description:** The vulnerable endpoint applies a client-requested `public-read` ACL. The secure endpoint keeps objects private and rejects public ACL values.
+
+### 99. Unicode Username Homograph Registration
+- **Vulnerable:** `POST /api/v1/auth/register/username/vulnerable`
+- **Secure:** `POST /api/v1/auth/register/username/secure`
+- **Description:** The vulnerable endpoint accepts visually confusable Unicode usernames such as a Cyrillic `а` in `аdmin`. The secure endpoint restricts names to an ASCII allowlist.
+
+### 100. Gzip Decompression Bomb
+- **Vulnerable:** `POST /api/v1/requests/gzip/vulnerable`
+- **Secure:** `POST /api/v1/requests/gzip/secure`
+- **Description:** The vulnerable endpoint decompresses gzip bodies without an output limit. The secure endpoint caps expanded data at 64 KiB.
+
 ---
 
 ## How to Run

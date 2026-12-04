@@ -24,6 +24,8 @@ import copy
 import hmac
 import json
 import tempfile
+import gzip
+import zlib
 from typing import Optional
 from typing import Any
 from datetime import datetime, timezone
@@ -2651,6 +2653,40 @@ class ReferralClaimRequest(BaseModel):
     new_user_id: int
 
 
+class ResetForUserRequest(BaseModel):
+    token: str
+    user_id: int
+
+
+class RefreshTokenProbe(BaseModel):
+    refresh_token: str
+    client_id: str
+
+
+class SamlDestinationProbe(BaseModel):
+    subject: str
+    destination: str
+    signature_valid: bool
+
+
+class ArchiveExtractProbe(BaseModel):
+    entry_name: str
+
+
+class WebhookActionProbe(BaseModel):
+    event_type: str
+    event_id: str
+
+
+class StorageObjectProbe(BaseModel):
+    object_key: str
+    acl: str
+
+
+class UsernameRegistrationProbe(BaseModel):
+    username: str
+
+
 EXPECTED_OIDC_NONCE = "oidc-nonce-demo-001"
 OIDC_NONCE_USED = False
 ALLOWED_OAUTH_REDIRECT_URI = "https://client.keensafe.local/callback"
@@ -2678,6 +2714,17 @@ API_KEY_EXPIRY_DB = copy.deepcopy(API_KEY_EXPIRY_DEFAULTS)
 DISCOUNT_VALUES = {"DEMO10": 10, "WELCOME15": 15}
 PRODUCT_PRICES = {"demo-product": 25.0}
 REFERRAL_CLAIMS: set[int] = set()
+
+RESET_TARGET_STATUS: dict[int, str] = {}
+REFRESH_TOKEN_CLIENT_BINDINGS = {"refresh-demo-user-2": "keensafe-web"}
+JWT_JKU_DEMO_SECRET = "keensafe-jku-demo-secret"
+JWT_JKU_ALLOWED_MAP = {"https://keys.attacker.test/jwks.json": JWT_JKU_DEMO_SECRET}
+EXPECTED_SAML_DESTINATION = "https://keensafe.local/saml/acs"
+WEBHOOK_ACTION_SECRET = "keensafe-webhook-action-demo-secret"
+ALLOWED_WEBHOOK_EVENT_TYPES = {"invoice.paid", "order.shipped"}
+STORAGE_OBJECTS: dict[str, str] = {}
+REGISTERED_USERNAMES_DEFAULTS = {"admin", "burak"}
+REGISTERED_USERNAMES = copy.deepcopy(REGISTERED_USERNAMES_DEFAULTS)
 
 
 @app.post("/api/v1/auth/mfa/login/vulnerable")
@@ -3070,3 +3117,233 @@ def http_trace_vulnerable(request: Request):
 @app.api_route("/api/v1/http/trace/secure", methods=["TRACE"])
 def http_trace_secure():
     raise HTTPException(status_code=405, detail="TRACE metodu devre dışı.")
+
+
+@app.post("/api/v1/auth/reset/for-user/vulnerable")
+def reset_for_user_vulnerable(payload: ResetForUserRequest):
+    token_record = RESET_TOKEN_DB.get(payload.token)
+    if not token_record or payload.user_id not in USERS_DB:
+        raise HTTPException(status_code=400, detail="Geçersiz reset isteği.")
+    # Vulnerability: possession of any reset token is enough to target another account.
+    RESET_TARGET_STATUS[payload.user_id] = "reset accepted"
+    return {"status": "accepted", "user_id": payload.user_id, "warning": "Token hedef hesaba bağlanmadı."}
+
+
+@app.post("/api/v1/auth/reset/for-user/secure")
+def reset_for_user_secure(payload: ResetForUserRequest):
+    token_record = RESET_TOKEN_DB.get(payload.token)
+    if not token_record or payload.user_id not in USERS_DB:
+        raise HTTPException(status_code=400, detail="Geçersiz reset isteği.")
+    target_email = EMAILS_BY_USER.get(payload.user_id, "").casefold()
+    if (
+        token_record["email"].casefold() != target_email
+        or token_record["expires_at"] <= int(time.time())
+        or token_record["used"]
+    ):
+        raise HTTPException(status_code=403, detail="Reset token bu hesaba ait değil veya kullanılmış.")
+    token_record["used"] = True
+    RESET_TARGET_STATUS[payload.user_id] = "reset accepted"
+    return {"status": "accepted", "user_id": payload.user_id}
+
+
+@app.post("/api/v1/oauth/refresh/vulnerable")
+def oauth_refresh_vulnerable(payload: RefreshTokenProbe):
+    if payload.refresh_token not in REFRESH_TOKEN_CLIENT_BINDINGS:
+        raise HTTPException(status_code=401, detail="Geçersiz refresh token.")
+    return {"status": "refreshed", "client_id": payload.client_id, "warning": "Refresh token client'a bağlanmadı."}
+
+
+@app.post("/api/v1/oauth/refresh/secure")
+def oauth_refresh_secure(payload: RefreshTokenProbe):
+    bound_client = REFRESH_TOKEN_CLIENT_BINDINGS.get(payload.refresh_token)
+    if not bound_client or not hmac.compare_digest(bound_client, payload.client_id):
+        raise HTTPException(status_code=401, detail="Refresh token bu OAuth client'a ait değil.")
+    return {"status": "refreshed", "client_id": bound_client}
+
+
+@app.post("/api/v1/jwt/jku/verify/vulnerable")
+def jwt_jku_vulnerable(payload: TokenRequest):
+    try:
+        header = jwt.get_unverified_header(payload.token)
+        # The lab maps jku URLs to in-memory keys; it never makes an outbound request.
+        key = JWT_JKU_ALLOWED_MAP.get(header.get("jku", ""))
+        if not key:
+            raise jwt.InvalidTokenError("Unknown jku")
+        claims = jwt.decode(payload.token, key, algorithms=["HS256"])
+        return {"status": "success", "data": claims, "warning": "jku kaynağı allowlist dışında kabul edildi."}
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz JWT key source.")
+
+
+@app.post("/api/v1/jwt/jku/verify/secure")
+def jwt_jku_secure(payload: TokenRequest):
+    try:
+        header = jwt.get_unverified_header(payload.token)
+        if header.get("jku") is not None:
+            raise HTTPException(status_code=401, detail="Harici jku header'ına izin verilmiyor.")
+        claims = jwt.decode(payload.token, WEAK_SECRET, algorithms=["HS256"])
+        return {"status": "success", "data": claims}
+    except HTTPException:
+        raise
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz JWT.")
+
+
+@app.post("/api/v1/saml/destination/vulnerable")
+def saml_destination_vulnerable(payload: SamlDestinationProbe):
+    if not payload.signature_valid:
+        raise HTTPException(status_code=401, detail="SAML imzası geçersiz.")
+    return {"status": "authenticated", "subject": payload.subject, "warning": "Destination kontrol edilmedi."}
+
+
+@app.post("/api/v1/saml/destination/secure")
+def saml_destination_secure(payload: SamlDestinationProbe):
+    if not payload.signature_valid or payload.destination != EXPECTED_SAML_DESTINATION:
+        raise HTTPException(status_code=401, detail="SAML destination veya imza geçersiz.")
+    return {"status": "authenticated", "subject": payload.subject}
+
+
+@app.post("/api/v1/json/duplicate-keys/vulnerable")
+async def duplicate_json_keys_vulnerable(request: Request):
+    raw_body = await request.body()
+    try:
+        parsed = json.loads(raw_body.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="Geçerli JSON gerekli.")
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=400, detail="JSON nesnesi gerekli.")
+    return {"status": "accepted", "data": parsed, "warning": "Yinelenen JSON anahtarları ayıklanmadı."}
+
+
+@app.post("/api/v1/json/duplicate-keys/secure")
+async def duplicate_json_keys_secure(request: Request):
+    raw_body = await request.body()
+
+    def reject_duplicate_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    try:
+        parsed = json.loads(raw_body.decode("utf-8"), object_pairs_hook=reject_duplicate_pairs)
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        raise HTTPException(status_code=400, detail="Geçersiz JSON veya yinelenen anahtar.")
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=400, detail="JSON nesnesi gerekli.")
+    return {"status": "accepted", "data": parsed}
+
+
+@app.post("/api/v1/archive/extract/vulnerable")
+def archive_extract_vulnerable(payload: ArchiveExtractProbe):
+    archive_root = "uploads/extracted"
+    target_path = posixpath.normpath(posixpath.join(archive_root, payload.entry_name.replace("\\", "/")))
+    # Simulate the target path only; this lab endpoint does not write archive contents to disk.
+    return {"status": "extracted", "target_path": target_path, "warning": "Archive entry root sınırlandırılmadı."}
+
+
+@app.post("/api/v1/archive/extract/secure")
+def archive_extract_secure(payload: ArchiveExtractProbe):
+    entry_name = payload.entry_name.replace("\\", "/")
+    parts = entry_name.split("/")
+    if entry_name.startswith("/") or any(part in {"..", ""} for part in parts) or (parts and ":" in parts[0]):
+        raise HTTPException(status_code=400, detail="Archive entry güvenli dizin dışına çıkıyor.")
+    target_path = posixpath.normpath(posixpath.join("uploads/extracted", entry_name))
+    return {"status": "extracted", "target_path": target_path}
+
+
+@app.post("/api/v1/webhooks/action/vulnerable")
+async def webhook_action_vulnerable(
+    request: Request,
+    x_webhook_signature: str = Header(default="", alias="X-Webhook-Signature"),
+):
+    raw_body = await request.body()
+    expected = "sha256=" + hmac.new(WEBHOOK_ACTION_SECRET.encode(), raw_body, hashlib.sha256).hexdigest()
+    if not x_webhook_signature or not hmac.compare_digest(x_webhook_signature, expected):
+        raise HTTPException(status_code=401, detail="Webhook imzası geçersiz.")
+    body = await _read_json_object(request)
+    return {"status": "processed", "event_type": body.get("event_type"), "warning": "Webhook event type yetkisi denetlenmedi."}
+
+
+@app.post("/api/v1/webhooks/action/secure")
+async def webhook_action_secure(
+    request: Request,
+    x_webhook_signature: str = Header(default="", alias="X-Webhook-Signature"),
+):
+    raw_body = await request.body()
+    expected = "sha256=" + hmac.new(WEBHOOK_ACTION_SECRET.encode(), raw_body, hashlib.sha256).hexdigest()
+    if not x_webhook_signature or not hmac.compare_digest(x_webhook_signature, expected):
+        raise HTTPException(status_code=401, detail="Webhook imzası geçersiz.")
+    body = await _read_json_object(request)
+    if body.get("event_type") not in ALLOWED_WEBHOOK_EVENT_TYPES:
+        raise HTTPException(status_code=403, detail="Webhook event type izinli değil.")
+    return {"status": "processed", "event_type": body["event_type"]}
+
+
+@app.post("/api/v1/storage/object/vulnerable")
+def storage_object_vulnerable(payload: StorageObjectProbe):
+    STORAGE_OBJECTS[payload.object_key] = payload.acl
+    return {
+        "status": "stored",
+        "object_key": payload.object_key,
+        "acl": payload.acl,
+        "public_url": f"https://storage.keensafe.local/{payload.object_key}" if payload.acl == "public-read" else None,
+        "warning": "İstemci ACL değeri kabul edildi.",
+    }
+
+
+@app.post("/api/v1/storage/object/secure")
+def storage_object_secure(payload: StorageObjectProbe):
+    if not payload.object_key or payload.acl not in {"private", "authenticated-read"}:
+        raise HTTPException(status_code=400, detail="Public ACL kabul edilmiyor.")
+    STORAGE_OBJECTS[payload.object_key] = "private"
+    return {"status": "stored", "object_key": payload.object_key, "acl": "private"}
+
+
+@app.post("/api/v1/auth/register/username/vulnerable")
+def username_register_vulnerable(payload: UsernameRegistrationProbe):
+    if payload.username in REGISTERED_USERNAMES:
+        raise HTTPException(status_code=409, detail="Kullanıcı adı zaten kayıtlı.")
+    REGISTERED_USERNAMES.add(payload.username)
+    return {"status": "registered", "username": payload.username, "warning": "Görsel olarak benzer Unicode adları kabul edildi."}
+
+
+@app.post("/api/v1/auth/register/username/secure")
+def username_register_secure(payload: UsernameRegistrationProbe):
+    if not payload.username.isascii() or not re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", payload.username):
+        raise HTTPException(status_code=400, detail="Kullanıcı adı ASCII allowlist biçimine uymuyor.")
+    canonical = payload.username.casefold()
+    if canonical in {name.casefold() for name in REGISTERED_USERNAMES}:
+        raise HTTPException(status_code=409, detail="Kullanıcı adı zaten kayıtlı.")
+    REGISTERED_USERNAMES.add(payload.username)
+    return {"status": "registered", "username": payload.username}
+
+
+@app.post("/api/v1/requests/gzip/vulnerable")
+async def gzip_request_vulnerable(request: Request):
+    raw_body = await request.body()
+    try:
+        expanded = gzip.decompress(raw_body)
+    except (OSError, EOFError):
+        raise HTTPException(status_code=400, detail="Geçersiz gzip gövdesi.")
+    return {"status": "accepted", "compressed_bytes": len(raw_body), "expanded_bytes": len(expanded), "warning": "Decompression boyutu sınırlanmadı."}
+
+
+@app.post("/api/v1/requests/gzip/secure")
+async def gzip_request_secure(request: Request):
+    raw_body = await request.body()
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        expanded = decompressor.decompress(raw_body, 65537)
+        if len(expanded) > 65536 or decompressor.unconsumed_tail:
+            raise HTTPException(status_code=413, detail="Decompressed request 64 KiB sınırını aşıyor.")
+        if not decompressor.eof:
+            raise HTTPException(status_code=400, detail="Gzip gövdesi tamamlanmamış.")
+        expanded += decompressor.flush()
+    except zlib.error:
+        raise HTTPException(status_code=400, detail="Geçersiz gzip gövdesi.")
+    if len(expanded) > 65536:
+        raise HTTPException(status_code=413, detail="Decompressed request 64 KiB sınırını aşıyor.")
+    return {"status": "accepted", "compressed_bytes": len(raw_body), "expanded_bytes": len(expanded)}
