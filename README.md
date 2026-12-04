@@ -414,6 +414,56 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `TRACE /api/v1/http/trace/secure`
 - **Description:** The vulnerable endpoint reflects request headers, which can expose sensitive metadata. The secure endpoint returns HTTP 405.
 
+### 81. MFA Downgrade via Client Flag
+- **Vulnerable:** `POST /api/v1/auth/mfa/login/vulnerable`
+- **Secure:** `POST /api/v1/auth/mfa/login/secure`
+- **Description:** The vulnerable login trusts `skip_mfa` and skips the second factor. The secure endpoint always requires the user's bound MFA code.
+
+### 82. External Account Linking Without Proof
+- **Vulnerable:** `POST /api/v1/auth/accounts/link/vulnerable`
+- **Secure:** `POST /api/v1/auth/accounts/link/secure`
+- **Description:** The vulnerable endpoint links an external provider subject without proving control of it. The secure endpoint requires the one-use demo code `link-account-demo-002`.
+
+### 83. JWT Token Type Confusion
+- **Vulnerable:** `POST /api/v1/jwt/token-type/verify/vulnerable`
+- **Secure:** `POST /api/v1/jwt/token-type/verify/secure`
+- **Description:** The vulnerable endpoint accepts a signed ID token as an API access token. The secure endpoint requires `token_use: access_token`.
+
+### 84. OAuth Client Secret Not Verified
+- **Vulnerable:** `POST /api/v1/oauth/client-token/vulnerable`
+- **Secure:** `POST /api/v1/oauth/client-token/secure`
+- **Description:** The vulnerable token endpoint issues tokens based only on `client_id`. The secure endpoint verifies the client secret. Demo credentials: `keensafe-web` / `keensafe-web-secret-demo`.
+
+### 85. SAML Audience Restriction Missing
+- **Vulnerable:** `POST /api/v1/saml/audience/vulnerable`
+- **Secure:** `POST /api/v1/saml/audience/secure`
+- **Description:** The vulnerable endpoint accepts a signed assertion intended for another service. The secure endpoint checks the audience against `https://keensafe.local/saml`.
+
+### 86. SAML Assertion Replay
+- **Vulnerable:** `POST /api/v1/saml/replay/vulnerable`
+- **Secure:** `POST /api/v1/saml/replay/secure`
+- **Description:** The vulnerable endpoint accepts a valid assertion ID repeatedly. The secure endpoint records and rejects previously processed assertion IDs.
+
+### 87. API Key Expiration Not Enforced
+- **Vulnerable:** `POST /api/v1/api-keys/expiry/vulnerable`
+- **Secure:** `POST /api/v1/api-keys/expiry/secure`
+- **Description:** The vulnerable endpoint accepts expired keys. The secure endpoint checks the key's expiration timestamp. Demo keys: `expired-demo-api-key` and `active-demo-api-key`.
+
+### 88. Discount Stacking Bypass
+- **Vulnerable:** `POST /api/v1/orders/discounts/vulnerable`
+- **Secure:** `POST /api/v1/orders/discounts/secure`
+- **Description:** The vulnerable checkout applies the same discount code multiple times. The secure endpoint allows one valid code per order.
+
+### 89. Client-Controlled Product Price
+- **Vulnerable:** `POST /api/v1/orders/price/vulnerable`
+- **Secure:** `POST /api/v1/orders/price/secure`
+- **Description:** The vulnerable checkout calculates totals from the submitted unit price. The secure endpoint reads the price from the server-side catalog.
+
+### 90. Referral Self-Claim / Bonus Farming
+- **Vulnerable:** `POST /api/v1/referrals/claim/vulnerable`
+- **Secure:** `POST /api/v1/referrals/claim/secure`
+- **Description:** The vulnerable endpoint allows self-referrals and repeated bonus claims. The secure endpoint blocks both cases.
+
 ---
 
 ## How to Run

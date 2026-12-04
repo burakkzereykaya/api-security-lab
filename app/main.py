@@ -2602,6 +2602,55 @@ class HttpFramingProbe(BaseModel):
     transfer_encoding: str
 
 
+class MfaLoginRequest(BaseModel):
+    username: str
+    password: str
+    mfa_code: Optional[str] = None
+    skip_mfa: bool = False
+
+
+class AccountLinkRequest(BaseModel):
+    user_id: int
+    provider: str
+    provider_subject: str
+    verification_code: Optional[str] = None
+
+
+class OAuthClientTokenRequest(BaseModel):
+    client_id: str
+    client_secret: Optional[str] = None
+
+
+class SamlAudienceProbe(BaseModel):
+    subject: str
+    audience: str
+    signature_valid: bool
+
+
+class SamlReplayProbe(BaseModel):
+    assertion_id: str
+    signature_valid: bool
+
+
+class ApiKeyExpiryProbe(BaseModel):
+    api_key: str
+
+
+class DiscountCheckoutRequest(BaseModel):
+    discount_codes: list[str]
+
+
+class PriceCheckoutRequest(BaseModel):
+    product_id: str
+    quantity: int
+    unit_price: float
+
+
+class ReferralClaimRequest(BaseModel):
+    referrer_id: int
+    new_user_id: int
+
+
 EXPECTED_OIDC_NONCE = "oidc-nonce-demo-001"
 OIDC_NONCE_USED = False
 ALLOWED_OAUTH_REDIRECT_URI = "https://client.keensafe.local/callback"
@@ -2611,6 +2660,219 @@ API_KEY_SCOPE_MAP = {
     "admin-demo-api-key": {"reports:read", "users:delete"},
 }
 VULNERABLE_CACHE: dict[str, str] = {}
+
+ACCOUNT_LINK_VERIFICATION_CODE = "link-account-demo-002"
+LINKED_PROVIDER_ACCOUNTS: list[dict[str, Any]] = []
+ACCOUNT_LINK_CODE_USED: set[int] = set()
+
+EXPECTED_SAML_AUDIENCE = "https://keensafe.local/saml"
+PROCESSED_SAML_ASSERTION_IDS: set[str] = set()
+OAUTH_CLIENT_CREDENTIALS = {"keensafe-web": "keensafe-web-secret-demo"}
+
+API_KEY_EXPIRY_DEFAULTS = {
+    "expired-demo-api-key": int(time.time()) - 60,
+    "active-demo-api-key": int(time.time()) + 86400,
+}
+API_KEY_EXPIRY_DB = copy.deepcopy(API_KEY_EXPIRY_DEFAULTS)
+
+DISCOUNT_VALUES = {"DEMO10": 10, "WELCOME15": 15}
+PRODUCT_PRICES = {"demo-product": 25.0}
+REFERRAL_CLAIMS: set[int] = set()
+
+
+@app.post("/api/v1/auth/mfa/login/vulnerable")
+def mfa_login_vulnerable(payload: MfaLoginRequest):
+    user = next((row for row in USERS_DB.values() if row["username"] == payload.username), None)
+    if not user or SESSION_LOGIN_PASSWORDS.get(payload.username) != payload.password:
+        raise HTTPException(status_code=401, detail="Geçersiz kullanıcı veya parola.")
+    if payload.skip_mfa:
+        return {"status": "authenticated", "user_id": user["id"], "warning": "İstek MFA adımını atladı."}
+    if MFA_CODE_USER_BINDINGS.get(payload.mfa_code or "") == user["id"]:
+        return {"status": "authenticated", "user_id": user["id"]}
+    raise HTTPException(status_code=401, detail="MFA doğrulaması gerekli.")
+
+
+@app.post("/api/v1/auth/mfa/login/secure")
+def mfa_login_secure(payload: MfaLoginRequest):
+    user = next((row for row in USERS_DB.values() if row["username"] == payload.username), None)
+    if not user or SESSION_LOGIN_PASSWORDS.get(payload.username) != payload.password:
+        raise HTTPException(status_code=401, detail="Geçersiz kullanıcı veya parola.")
+    # Ignore skip_mfa; every account configured for MFA must provide its bound code.
+    if MFA_CODE_USER_BINDINGS.get(payload.mfa_code or "") != user["id"]:
+        raise HTTPException(status_code=401, detail="MFA doğrulaması gerekli.")
+    return {"status": "authenticated", "user_id": user["id"]}
+
+
+@app.post("/api/v1/auth/accounts/link/vulnerable")
+def account_link_vulnerable(
+    payload: AccountLinkRequest,
+    x_authorization: str = Header(..., alias="X-Authorization"),
+):
+    caller_id = _parse_demo_user_id(x_authorization)
+    if caller_id != payload.user_id:
+        raise HTTPException(status_code=403, detail="Yalnızca kendi hesabınızı bağlayabilirsiniz.")
+    linked = {"user_id": caller_id, "provider": payload.provider, "provider_subject": payload.provider_subject}
+    LINKED_PROVIDER_ACCOUNTS.append(linked)
+    return {"status": "linked", "account": linked, "warning": "Harici hesap sahipliği doğrulanmadı."}
+
+
+@app.post("/api/v1/auth/accounts/link/secure")
+def account_link_secure(
+    payload: AccountLinkRequest,
+    x_authorization: str = Header(..., alias="X-Authorization"),
+):
+    caller_id = _parse_demo_user_id(x_authorization)
+    if caller_id != payload.user_id:
+        raise HTTPException(status_code=403, detail="Yalnızca kendi hesabınızı bağlayabilirsiniz.")
+    if (
+        caller_id in ACCOUNT_LINK_CODE_USED
+        or not payload.verification_code
+        or not hmac.compare_digest(payload.verification_code, ACCOUNT_LINK_VERIFICATION_CODE)
+    ):
+        raise HTTPException(status_code=403, detail="Harici hesap sahipliği doğrulanamadı.")
+    ACCOUNT_LINK_CODE_USED.add(caller_id)
+    linked = {"user_id": caller_id, "provider": payload.provider, "provider_subject": payload.provider_subject}
+    LINKED_PROVIDER_ACCOUNTS.append(linked)
+    return {"status": "linked", "account": linked}
+
+
+@app.post("/api/v1/jwt/token-type/verify/vulnerable")
+def jwt_token_type_vulnerable(payload: TokenRequest):
+    try:
+        claims = jwt.decode(payload.token, WEAK_SECRET, algorithms=["HS256"])
+        return {"status": "authenticated", "sub": claims.get("sub"), "warning": "Token türü access token olarak doğrulanmadı."}
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token.")
+
+
+@app.post("/api/v1/jwt/token-type/verify/secure")
+def jwt_token_type_secure(payload: TokenRequest):
+    try:
+        claims = jwt.decode(payload.token, WEAK_SECRET, algorithms=["HS256"])
+        if claims.get("token_use") != "access_token":
+            raise HTTPException(status_code=401, detail="Access token gerekli.")
+        return {"status": "authenticated", "sub": claims.get("sub")}
+    except HTTPException:
+        raise
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token.")
+
+
+@app.post("/api/v1/oauth/client-token/vulnerable")
+def oauth_client_token_vulnerable(payload: OAuthClientTokenRequest):
+    if payload.client_id not in OAUTH_CLIENT_CREDENTIALS:
+        raise HTTPException(status_code=401, detail="Bilinmeyen OAuth client.")
+    return {"status": "issued", "access_token": f"vuln-client-token-for-{payload.client_id}", "warning": "Client secret doğrulanmadı."}
+
+
+@app.post("/api/v1/oauth/client-token/secure")
+def oauth_client_token_secure(payload: OAuthClientTokenRequest):
+    expected_secret = OAUTH_CLIENT_CREDENTIALS.get(payload.client_id)
+    if not expected_secret or not payload.client_secret or not hmac.compare_digest(payload.client_secret, expected_secret):
+        raise HTTPException(status_code=401, detail="OAuth client kimliği doğrulanamadı.")
+    return {"status": "issued", "access_token": f"secure-client-token-for-{payload.client_id}"}
+
+
+@app.post("/api/v1/saml/audience/vulnerable")
+def saml_audience_vulnerable(payload: SamlAudienceProbe):
+    if not payload.signature_valid:
+        raise HTTPException(status_code=401, detail="SAML imzası geçersiz.")
+    return {"status": "authenticated", "subject": payload.subject, "warning": "Audience restriction kontrol edilmedi."}
+
+
+@app.post("/api/v1/saml/audience/secure")
+def saml_audience_secure(payload: SamlAudienceProbe):
+    if not payload.signature_valid or payload.audience != EXPECTED_SAML_AUDIENCE:
+        raise HTTPException(status_code=401, detail="SAML audience veya imza geçersiz.")
+    return {"status": "authenticated", "subject": payload.subject}
+
+
+@app.post("/api/v1/saml/replay/vulnerable")
+def saml_replay_vulnerable(payload: SamlReplayProbe):
+    if not payload.signature_valid:
+        raise HTTPException(status_code=401, detail="SAML assertion imzası geçersiz.")
+    return {"status": "authenticated", "assertion_id": payload.assertion_id, "warning": "Assertion tekrar kullanılabilir."}
+
+
+@app.post("/api/v1/saml/replay/secure")
+def saml_replay_secure(payload: SamlReplayProbe):
+    if not payload.signature_valid or not payload.assertion_id:
+        raise HTTPException(status_code=401, detail="SAML assertion geçersiz.")
+    if payload.assertion_id in PROCESSED_SAML_ASSERTION_IDS:
+        raise HTTPException(status_code=409, detail="SAML assertion daha önce kullanıldı.")
+    PROCESSED_SAML_ASSERTION_IDS.add(payload.assertion_id)
+    return {"status": "authenticated", "assertion_id": payload.assertion_id}
+
+
+@app.post("/api/v1/api-keys/expiry/vulnerable")
+def api_key_expiry_vulnerable(payload: ApiKeyExpiryProbe):
+    if payload.api_key not in API_KEY_EXPIRY_DB:
+        raise HTTPException(status_code=401, detail="Bilinmeyen API key.")
+    return {"status": "authorized", "warning": "API key expiry zamanı kontrol edilmedi."}
+
+
+@app.post("/api/v1/api-keys/expiry/secure")
+def api_key_expiry_secure(payload: ApiKeyExpiryProbe):
+    expires_at = API_KEY_EXPIRY_DB.get(payload.api_key)
+    if expires_at is None or expires_at <= int(time.time()):
+        raise HTTPException(status_code=401, detail="API key süresi dolmuş veya geçersiz.")
+    return {"status": "authorized"}
+
+
+@app.post("/api/v1/orders/discounts/vulnerable")
+def order_discounts_vulnerable(payload: DiscountCheckoutRequest):
+    if not payload.discount_codes or any(code not in DISCOUNT_VALUES for code in payload.discount_codes):
+        raise HTTPException(status_code=400, detail="Geçersiz indirim kodu.")
+    total_discount = sum(DISCOUNT_VALUES[code] for code in payload.discount_codes)
+    return {"status": "accepted", "discount_percent": total_discount, "warning": "Aynı indirim birden çok kez kullanılabilir."}
+
+
+@app.post("/api/v1/orders/discounts/secure")
+def order_discounts_secure(payload: DiscountCheckoutRequest):
+    if len(payload.discount_codes) != 1 or payload.discount_codes[0] not in DISCOUNT_VALUES:
+        raise HTTPException(status_code=400, detail="Sipariş başına tek geçerli indirim kodu kullanılabilir.")
+    code = payload.discount_codes[0]
+    return {"status": "accepted", "discount_percent": DISCOUNT_VALUES[code]}
+
+
+@app.post("/api/v1/orders/price/vulnerable")
+def order_price_vulnerable(payload: PriceCheckoutRequest):
+    if payload.quantity < 1 or payload.unit_price <= 0:
+        raise HTTPException(status_code=400, detail="Geçersiz ürün miktarı veya fiyat.")
+    return {
+        "status": "charged",
+        "product_id": payload.product_id,
+        "total": round(payload.unit_price * payload.quantity, 2),
+        "warning": "İstemciden gelen birim fiyat kullanıldı.",
+    }
+
+
+@app.post("/api/v1/orders/price/secure")
+def order_price_secure(payload: PriceCheckoutRequest):
+    catalog_price = PRODUCT_PRICES.get(payload.product_id)
+    if payload.quantity < 1 or catalog_price is None:
+        raise HTTPException(status_code=400, detail="Geçersiz ürün veya miktar.")
+    return {
+        "status": "charged",
+        "product_id": payload.product_id,
+        "total": round(catalog_price * payload.quantity, 2),
+    }
+
+
+@app.post("/api/v1/referrals/claim/vulnerable")
+def referral_claim_vulnerable(payload: ReferralClaimRequest):
+    REFERRAL_CLAIMS.add(payload.new_user_id)
+    return {"status": "claimed", "referrer_id": payload.referrer_id, "new_user_id": payload.new_user_id, "bonus": 10, "warning": "Self-referral/duplicate claim kontrol edilmedi."}
+
+
+@app.post("/api/v1/referrals/claim/secure")
+def referral_claim_secure(payload: ReferralClaimRequest):
+    if payload.referrer_id == payload.new_user_id:
+        raise HTTPException(status_code=400, detail="Kendi davet kodunuz kullanılamaz.")
+    if payload.new_user_id in REFERRAL_CLAIMS:
+        raise HTTPException(status_code=409, detail="Bu hesap için bonus zaten kullanıldı.")
+    REFERRAL_CLAIMS.add(payload.new_user_id)
+    return {"status": "claimed", "referrer_id": payload.referrer_id, "new_user_id": payload.new_user_id, "bonus": 10}
 
 
 @app.post("/api/v1/jwt/nbf/verify/vulnerable")
