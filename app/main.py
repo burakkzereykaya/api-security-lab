@@ -30,6 +30,7 @@ import html
 from typing import Optional
 from typing import Any
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 import binascii
 
 app = FastAPI(
@@ -2809,6 +2810,42 @@ class PasswordEnrollmentProbe(BaseModel):
     password: str
 
 
+class DeviceApprovalProbe(BaseModel):
+    device_code: str
+
+
+class DPoPRequestProbe(BaseModel):
+    proof_valid: bool
+    htm: str
+    htu: str
+
+
+class WebAuthnCounterProbe(BaseModel):
+    credential_id: str
+    sign_count: int
+
+
+class SamlNameIdProbe(BaseModel):
+    subject: str
+    name_id_format: str
+    signature_valid: bool
+
+
+class OAuthIssuerProbe(BaseModel):
+    code: str
+    iss: str
+
+
+class MonetaryCalculationProbe(BaseModel):
+    unit_price: float
+    quantity: int
+
+
+class PolicyDecisionProbe(BaseModel):
+    policy_service_available: bool
+    allowed: bool
+
+
 EXPECTED_OIDC_NONCE = "oidc-nonce-demo-001"
 OIDC_NONCE_USED = False
 ALLOWED_OAUTH_REDIRECT_URI = "https://client.keensafe.local/callback"
@@ -2912,6 +2949,18 @@ UPLOAD_MIME_SIGNATURES = {
     "image/jpeg": {"extension": ".jpg", "signature": b"\xff\xd8\xff"},
 }
 PASSWORD_HASH_DB: dict[str, str] = {}
+DEVICE_APPROVAL_DEFAULTS = {
+    "device-approval-demo": {"user_id": 2, "approved": False},
+}
+DEVICE_APPROVAL_DB = copy.deepcopy(DEVICE_APPROVAL_DEFAULTS)
+EXPECTED_DPOP_METHOD = "GET"
+EXPECTED_DPOP_URL = "https://api.keensafe.local/api/v1/account"
+WEBAUTHN_COUNTER_DEFAULTS = {"credential-demo-user-2": 5}
+WEBAUTHN_COUNTER_DB = copy.deepcopy(WEBAUTHN_COUNTER_DEFAULTS)
+SAML_EXPECTED_NAMEID_FORMAT = "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"
+PROXY_IDENTITY_SECRET = "trusted-proxy-identity-demo-secret"
+PROXY_IDENTITIES = {"admin": 1, "burak": 2}
+OAUTH_RESPONSE_ISSUERS = {"oauth-issuer-code-demo": "https://issuer-a.keensafe.local"}
 
 
 @app.post("/api/v1/auth/mfa/login/vulnerable")
@@ -4158,3 +4207,183 @@ def password_hash_secure(payload: PasswordEnrollmentProbe):
     password_hash = f"pbkdf2_sha256${iterations}${salt.hex()}${digest.hex()}"
     PASSWORD_HASH_DB[payload.username] = password_hash
     return {"status": "stored", "username": payload.username, "password_hash": password_hash}
+
+
+@app.post("/api/v1/oauth/device/approve/vulnerable")
+def oauth_device_approve_vulnerable(
+    payload: DeviceApprovalProbe,
+    authorization: str = Header(..., alias="Authorization"),
+):
+    user_id = _parse_demo_user_id(authorization)
+    record = DEVICE_APPROVAL_DB.get(payload.device_code)
+    if not record:
+        raise HTTPException(status_code=400, detail="Device code geçersiz.")
+    record["approved"] = True
+    record["approved_by"] = user_id
+    return {"status": "approved", "warning": "Device code sahibi ile oturum kullanıcısı eşleştirilmedi."}
+
+
+@app.post("/api/v1/oauth/device/approve/secure")
+def oauth_device_approve_secure(
+    payload: DeviceApprovalProbe,
+    authorization: str = Header(..., alias="Authorization"),
+):
+    user_id = _parse_demo_user_id(authorization)
+    record = DEVICE_APPROVAL_DB.get(payload.device_code)
+    if not record:
+        raise HTTPException(status_code=400, detail="Device code geçersiz.")
+    if record["user_id"] != user_id:
+        raise HTTPException(status_code=403, detail="Device code farklı kullanıcıya ait.")
+    if record["approved"]:
+        raise HTTPException(status_code=409, detail="Device code daha önce onaylandı.")
+    record["approved"] = True
+    record["approved_by"] = user_id
+    return {"status": "approved", "user_id": user_id}
+
+
+@app.post("/api/v1/oauth/dpop/request/vulnerable")
+def oauth_dpop_request_vulnerable(payload: DPoPRequestProbe):
+    if not payload.proof_valid:
+        raise HTTPException(status_code=401, detail="DPoP proof geçersiz.")
+    return {"status": "authorized", "warning": "Proof htm ve htu ile bağlanmadı."}
+
+
+@app.post("/api/v1/oauth/dpop/request/secure")
+def oauth_dpop_request_secure(payload: DPoPRequestProbe):
+    if (
+        not payload.proof_valid
+        or payload.htm.upper() != EXPECTED_DPOP_METHOD
+        or payload.htu != EXPECTED_DPOP_URL
+    ):
+        raise HTTPException(status_code=401, detail="DPoP proof isteğin yöntemi veya URL'siyle eşleşmiyor.")
+    return {"status": "authorized", "method": EXPECTED_DPOP_METHOD, "url": EXPECTED_DPOP_URL}
+
+
+@app.post("/api/v1/auth/webauthn/counter/vulnerable")
+def webauthn_counter_vulnerable(payload: WebAuthnCounterProbe):
+    if payload.credential_id not in WEBAUTHN_COUNTER_DB:
+        raise HTTPException(status_code=401, detail="WebAuthn credential bulunamadı.")
+    return {"status": "verified", "sign_count": payload.sign_count, "warning": "Signature counter rollback kontrol edilmedi."}
+
+
+@app.post("/api/v1/auth/webauthn/counter/secure")
+def webauthn_counter_secure(payload: WebAuthnCounterProbe):
+    previous = WEBAUTHN_COUNTER_DB.get(payload.credential_id)
+    if previous is None or payload.sign_count <= previous:
+        raise HTTPException(status_code=401, detail="WebAuthn signature counter ilerlemedi.")
+    WEBAUTHN_COUNTER_DB[payload.credential_id] = payload.sign_count
+    return {"status": "verified", "sign_count": payload.sign_count}
+
+
+@app.post("/api/v1/saml/nameid/vulnerable")
+def saml_nameid_vulnerable(payload: SamlNameIdProbe):
+    if not payload.signature_valid:
+        raise HTTPException(status_code=401, detail="SAML imzası geçersiz.")
+    return {"status": "authenticated", "subject": payload.subject, "warning": "NameID formatı denetlenmedi."}
+
+
+@app.post("/api/v1/saml/nameid/secure")
+def saml_nameid_secure(payload: SamlNameIdProbe):
+    if not payload.signature_valid or payload.name_id_format != SAML_EXPECTED_NAMEID_FORMAT:
+        raise HTTPException(status_code=401, detail="SAML NameID formatı beklenen türde değil.")
+    return {"status": "authenticated", "subject": payload.subject, "name_id_format": payload.name_id_format}
+
+
+@app.get("/api/v1/proxy/identity/vulnerable")
+def proxy_identity_vulnerable(x_authenticated_user: str = Header(..., alias="X-Authenticated-User")):
+    user_id = PROXY_IDENTITIES.get(x_authenticated_user)
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="Proxy kullanıcısı bilinmiyor.")
+    return {"status": "authenticated", "user": x_authenticated_user, "user_id": user_id, "warning": "Proxy kimlik imzası doğrulanmadı."}
+
+
+@app.get("/api/v1/proxy/identity/secure")
+def proxy_identity_secure(
+    x_authenticated_user: str = Header(..., alias="X-Authenticated-User"),
+    x_proxy_signature: str = Header(..., alias="X-Proxy-Signature"),
+):
+    user_id = PROXY_IDENTITIES.get(x_authenticated_user)
+    expected = hmac.new(
+        PROXY_IDENTITY_SECRET.encode(), x_authenticated_user.encode(), hashlib.sha256
+    ).hexdigest()
+    if user_id is None or not hmac.compare_digest(x_proxy_signature, expected):
+        raise HTTPException(status_code=401, detail="Güvenilir proxy kimlik imzası geçersiz.")
+    return {"status": "authenticated", "user": x_authenticated_user, "user_id": user_id}
+
+
+@app.post("/api/v1/oauth/response-issuer/vulnerable")
+def oauth_response_issuer_vulnerable(payload: OAuthIssuerProbe):
+    if payload.code not in OAUTH_RESPONSE_ISSUERS:
+        raise HTTPException(status_code=400, detail="Authorization response code geçersiz.")
+    return {"status": "accepted", "warning": "Authorization response iss değeri kontrol edilmedi."}
+
+
+@app.post("/api/v1/oauth/response-issuer/secure")
+def oauth_response_issuer_secure(payload: OAuthIssuerProbe):
+    expected_issuer = OAUTH_RESPONSE_ISSUERS.get(payload.code)
+    if not expected_issuer or not hmac.compare_digest(expected_issuer, payload.iss):
+        raise HTTPException(status_code=401, detail="Authorization response issuer eşleşmiyor.")
+    return {"status": "accepted", "iss": expected_issuer}
+
+
+@app.post("/api/v1/orders/monetary-rounding/vulnerable")
+def monetary_rounding_vulnerable(payload: MonetaryCalculationProbe):
+    if payload.unit_price < 0 or payload.quantity < 1:
+        raise HTTPException(status_code=400, detail="Sipariş tutarı geçersiz.")
+    total = payload.unit_price * payload.quantity
+    return {"status": "calculated", "total": total, "warning": "Binary float sonucu para hassasiyetine yuvarlanmadı."}
+
+
+@app.post("/api/v1/orders/monetary-rounding/secure")
+def monetary_rounding_secure(payload: MonetaryCalculationProbe):
+    if payload.unit_price < 0 or payload.quantity < 1:
+        raise HTTPException(status_code=400, detail="Sipariş tutarı geçersiz.")
+    total = (Decimal(str(payload.unit_price)) * payload.quantity).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    return {"status": "calculated", "total": str(total)}
+
+
+@app.get("/api/v1/graphql/get/vulnerable")
+def graphql_get_vulnerable(query: str):
+    is_mutation = query.lstrip().lower().startswith("mutation")
+    return {"status": "executed", "mutation_executed": is_mutation, "warning": "State-changing GraphQL operation GET üzerinden çalıştırıldı."}
+
+
+@app.get("/api/v1/graphql/get/secure")
+def graphql_get_secure(query: str):
+    if query.lstrip().lower().startswith("mutation"):
+        raise HTTPException(status_code=405, detail="GraphQL mutation GET ile çalıştırılamaz.")
+    return {"status": "executed", "mutation_executed": False}
+
+
+@app.get("/api/v1/security/csp-nonce/vulnerable", response_class=HTMLResponse)
+def csp_nonce_vulnerable():
+    nonce = "static-csp-nonce-demo"
+    body = f'<html><body><script nonce="{nonce}">window.labReady=true;</script></body></html>'
+    return HTMLResponse(body, headers={"Content-Security-Policy": f"default-src 'self'; script-src 'nonce-{nonce}'"})
+
+
+@app.get("/api/v1/security/csp-nonce/secure", response_class=HTMLResponse)
+def csp_nonce_secure():
+    nonce = secrets.token_urlsafe(18)
+    body = f'<html><body><script nonce="{nonce}">window.labReady=true;</script></body></html>'
+    return HTMLResponse(body, headers={"Content-Security-Policy": f"default-src 'self'; script-src 'nonce-{nonce}'"})
+
+
+@app.post("/api/v1/authorization/policy/vulnerable")
+def authorization_policy_vulnerable(payload: PolicyDecisionProbe):
+    if not payload.policy_service_available:
+        return {"status": "authorized", "warning": "Policy service unavailable olduğunda fail-open uygulandı."}
+    if not payload.allowed:
+        raise HTTPException(status_code=403, detail="Policy isteği reddetti.")
+    return {"status": "authorized"}
+
+
+@app.post("/api/v1/authorization/policy/secure")
+def authorization_policy_secure(payload: PolicyDecisionProbe):
+    if not payload.policy_service_available:
+        raise HTTPException(status_code=503, detail="Authorization policy servisi kullanılamıyor.")
+    if not payload.allowed:
+        raise HTTPException(status_code=403, detail="Policy isteği reddetti.")
+    return {"status": "authorized"}

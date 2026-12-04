@@ -664,6 +664,56 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `POST /api/v1/auth/password-hash/secure`
 - **Description:** The vulnerable route stores a fast, unsalted SHA-256 digest. The secure route uses PBKDF2-HMAC-SHA256 with a per-password random salt.
 
+### 131. OAuth Device Approval Not Bound to User
+- **Vulnerable:** `POST /api/v1/oauth/device/approve/vulnerable`
+- **Secure:** `POST /api/v1/oauth/device/approve/secure`
+- **Description:** The vulnerable route lets any authenticated user approve a device code. The secure route checks that the approving account matches the account bound to that code. Demo code: `device-approval-demo`, owned by user `2`.
+
+### 132. DPoP Proof Not Bound to Request
+- **Vulnerable:** `POST /api/v1/oauth/dpop/request/vulnerable`
+- **Secure:** `POST /api/v1/oauth/dpop/request/secure`
+- **Description:** The vulnerable route verifies only a simulated proof signature. The secure route also checks the DPoP `htm` method and `htu` URL against the protected request.
+
+### 133. WebAuthn Signature Counter Rollback
+- **Vulnerable:** `POST /api/v1/auth/webauthn/counter/vulnerable`
+- **Secure:** `POST /api/v1/auth/webauthn/counter/secure`
+- **Description:** The vulnerable route accepts a counter value that moved backwards. The secure route requires a strictly increasing counter. Demo credential: `credential-demo-user-2`, current counter `5`.
+
+### 134. SAML NameID Format Not Enforced
+- **Vulnerable:** `POST /api/v1/saml/nameid/vulnerable`
+- **Secure:** `POST /api/v1/saml/nameid/secure`
+- **Description:** The vulnerable route maps a signed subject without checking its NameID format. The secure route requires the configured email address format.
+
+### 135. Unverified Reverse Proxy Identity Header
+- **Vulnerable:** `GET /api/v1/proxy/identity/vulnerable`
+- **Secure:** `GET /api/v1/proxy/identity/secure`
+- **Description:** The vulnerable route trusts `X-Authenticated-User` without proof that a trusted proxy set it. The secure route verifies an HMAC signature over the identity header.
+
+### 136. OAuth Authorization Response Issuer Mix-Up
+- **Vulnerable:** `POST /api/v1/oauth/response-issuer/vulnerable`
+- **Secure:** `POST /api/v1/oauth/response-issuer/secure`
+- **Description:** The vulnerable route accepts a known code while ignoring the authorization response `iss`. The secure route binds the response to the expected issuer. Demo code: `oauth-issuer-code-demo`.
+
+### 137. Floating-Point Monetary Rounding
+- **Vulnerable:** `POST /api/v1/orders/monetary-rounding/vulnerable`
+- **Secure:** `POST /api/v1/orders/monetary-rounding/secure`
+- **Description:** The vulnerable route uses binary floating-point arithmetic for money. The secure route uses decimal arithmetic and rounds to cents.
+
+### 138. GraphQL Mutation Accepted over GET
+- **Vulnerable:** `GET /api/v1/graphql/get/vulnerable`
+- **Secure:** `GET /api/v1/graphql/get/secure`
+- **Description:** The vulnerable route executes state-changing GraphQL operations over GET, where browsers and caches may trigger them. The secure route rejects mutations over GET.
+
+### 139. Reused CSP Nonce
+- **Vulnerable:** `GET /api/v1/security/csp-nonce/vulnerable`
+- **Secure:** `GET /api/v1/security/csp-nonce/secure`
+- **Description:** The vulnerable HTML response reuses a static CSP nonce. The secure route creates a fresh unpredictable nonce and matches it in both the policy and script element.
+
+### 140. Authorization Policy Fail-Open
+- **Vulnerable:** `POST /api/v1/authorization/policy/vulnerable`
+- **Secure:** `POST /api/v1/authorization/policy/secure`
+- **Description:** The vulnerable route authorizes requests when its policy service is unavailable. The secure route fails closed and returns an error instead of granting access.
+
 ---
 
 ## How to Run
