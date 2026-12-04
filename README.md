@@ -514,6 +514,56 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `POST /api/v1/requests/gzip/secure`
 - **Description:** The vulnerable endpoint decompresses gzip bodies without an output limit. The secure endpoint caps expanded data at 64 KiB.
 
+### 101. JWT Critical Header Ignored
+- **Vulnerable:** `POST /api/v1/jwt/critical/vulnerable`
+- **Secure:** `POST /api/v1/jwt/critical/secure`
+- **Description:** The vulnerable verifier ignores a JWT `crit` extension. The secure verifier rejects critical headers it does not explicitly process.
+
+### 102. Cookie Domain Scope Too Broad
+- **Vulnerable:** `GET /api/v1/session/cookie-domain/vulnerable`
+- **Secure:** `GET /api/v1/session/cookie-domain/secure`
+- **Description:** The vulnerable session cookie is scoped to `.keensafe.local`, including subdomains. The secure cookie is host-only.
+
+### 103. GraphQL Fragment Depth Limit Bypass
+- **Vulnerable:** `POST /api/v1/graphql/fragments/vulnerable`
+- **Secure:** `POST /api/v1/graphql/fragments/secure`
+- **Description:** The vulnerable depth check measures only the operation and misses nested fragment selections. The secure demonstration includes fragment definitions in its depth budget.
+
+### 104. WebSocket Event Rate Limit Missing
+- **Vulnerable:** `POST /api/v1/ws/rate/vulnerable`
+- **Secure:** `POST /api/v1/ws/rate/secure`
+- **Description:** The vulnerable simulated event ingress accepts unlimited messages per user. The secure route enforces a small per-user event limit.
+
+### 105. Webhook Tenant Binding Missing
+- **Vulnerable:** `POST /api/v1/webhooks/tenant/vulnerable`
+- **Secure:** `POST /api/v1/webhooks/tenant/secure`
+- **Description:** Both routes verify an HMAC using the tenant named in the header. The vulnerable route does not compare that tenant to the signed JSON body; the secure route does.
+
+### 106. OAuth Device Polling Interval Missing
+- **Vulnerable:** `POST /api/v1/oauth/device/poll/vulnerable`
+- **Secure:** `POST /api/v1/oauth/device/poll/secure`
+- **Description:** The vulnerable device authorization endpoint allows repeated immediate polls. The secure endpoint enforces a five-second interval.
+
+### 107. SAML Response Not Bound to AuthnRequest
+- **Vulnerable:** `POST /api/v1/saml/response-binding/vulnerable`
+- **Secure:** `POST /api/v1/saml/response-binding/secure`
+- **Description:** The vulnerable endpoint accepts a signed response without checking its `InResponseTo` value. The secure endpoint requires a known, unused request ID and consumes it once.
+
+### 108. Magic Link Purpose Confusion
+- **Vulnerable:** `POST /api/v1/auth/magic-link/vulnerable`
+- **Secure:** `POST /api/v1/auth/magic-link/secure`
+- **Description:** The vulnerable endpoint accepts a login link for any requested action. The secure endpoint matches the token purpose to the action and rejects replay.
+
+### 109. API Key Environment Binding Missing
+- **Vulnerable:** `POST /api/v1/api-keys/environment/vulnerable`
+- **Secure:** `POST /api/v1/api-keys/environment/secure`
+- **Description:** The vulnerable route accepts a valid key in any environment. The secure route checks its configured environment. Demo keys: `prod-only-demo-key` and `staging-demo-key`.
+
+### 110. Password History Not Enforced
+- **Vulnerable:** `PUT /api/v1/users/{target_id}/password-history/vulnerable`
+- **Secure:** `PUT /api/v1/users/{target_id}/password-history/secure`
+- **Description:** The vulnerable route allows reuse of a recent password. The secure route blocks passwords in its five-entry history. Demo user: `2` with `X-Authorization: Bearer 2`.
+
 ---
 
 ## How to Run

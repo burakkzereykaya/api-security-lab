@@ -2687,6 +2687,43 @@ class UsernameRegistrationProbe(BaseModel):
     username: str
 
 
+class GraphQLFragmentProbe(BaseModel):
+    query: str
+
+
+class WebSocketRateProbe(BaseModel):
+    message: str
+
+
+class WebhookTenantProbe(BaseModel):
+    tenant_id: int
+    event_type: str
+
+
+class OAuthDevicePollRequest(BaseModel):
+    device_code: str
+
+
+class SamlResponseBindingProbe(BaseModel):
+    in_response_to: str
+    signature_valid: bool
+
+
+class MagicLinkProbe(BaseModel):
+    token: str
+    action: str
+
+
+class ApiKeyEnvironmentProbe(BaseModel):
+    api_key: str
+    environment: str
+
+
+class PasswordHistoryRequest(BaseModel):
+    user_id: int
+    new_password: str
+
+
 EXPECTED_OIDC_NONCE = "oidc-nonce-demo-001"
 OIDC_NONCE_USED = False
 ALLOWED_OAUTH_REDIRECT_URI = "https://client.keensafe.local/callback"
@@ -2725,6 +2762,21 @@ ALLOWED_WEBHOOK_EVENT_TYPES = {"invoice.paid", "order.shipped"}
 STORAGE_OBJECTS: dict[str, str] = {}
 REGISTERED_USERNAMES_DEFAULTS = {"admin", "burak"}
 REGISTERED_USERNAMES = copy.deepcopy(REGISTERED_USERNAMES_DEFAULTS)
+
+WS_EVENT_COUNTS: dict[int, int] = {}
+WS_EVENT_RATE_MAX = 2
+WEBHOOK_TENANT_SECRETS = {1: "tenant-one-webhook-demo-secret", 2: "tenant-two-webhook-demo-secret"}
+OAUTH_DEVICE_CODE_DEFAULTS = {"device-demo-code": {"last_poll_at": 0}}
+OAUTH_DEVICE_CODE_DB = copy.deepcopy(OAUTH_DEVICE_CODE_DEFAULTS)
+SAML_REQUEST_ID_DEFAULTS = {"saml-request-demo-001": False}
+SAML_REQUEST_ID_DB = copy.deepcopy(SAML_REQUEST_ID_DEFAULTS)
+MAGIC_LINK_DEFAULTS = {
+    "magic-link-login-demo": {"user_id": 2, "purpose": "login", "used": False},
+}
+MAGIC_LINK_DB = copy.deepcopy(MAGIC_LINK_DEFAULTS)
+API_KEY_ENV_BINDINGS = {"prod-only-demo-key": "production", "staging-demo-key": "staging"}
+PASSWORD_HISTORY_DEFAULTS = {2: ["burak-old-password", "burak-current-password"]}
+PASSWORD_HISTORY_DB = copy.deepcopy(PASSWORD_HISTORY_DEFAULTS)
 
 
 @app.post("/api/v1/auth/mfa/login/vulnerable")
@@ -3347,3 +3399,223 @@ async def gzip_request_secure(request: Request):
     if len(expanded) > 65536:
         raise HTTPException(status_code=413, detail="Decompressed request 64 KiB sınırını aşıyor.")
     return {"status": "accepted", "compressed_bytes": len(raw_body), "expanded_bytes": len(expanded)}
+
+
+@app.post("/api/v1/jwt/critical/vulnerable")
+def jwt_critical_vulnerable(payload: TokenRequest):
+    try:
+        claims = jwt.decode(payload.token, WEAK_SECRET, algorithms=["HS256"])
+        return {"status": "success", "data": claims, "warning": "Bilinmeyen crit header uzantısı işlenmedi."}
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token.")
+
+
+@app.post("/api/v1/jwt/critical/secure")
+def jwt_critical_secure(payload: TokenRequest):
+    try:
+        header = jwt.get_unverified_header(payload.token)
+        if header.get("crit"):
+            raise HTTPException(status_code=401, detail="İşlenmeyen JWT critical header kabul edilmedi.")
+        claims = jwt.decode(payload.token, WEAK_SECRET, algorithms=["HS256"])
+        return {"status": "success", "data": claims}
+    except HTTPException:
+        raise
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token.")
+
+
+@app.get("/api/v1/session/cookie-domain/vulnerable")
+def session_cookie_domain_vulnerable():
+    response = JSONResponse(content={"status": "ok"})
+    response.headers["Set-Cookie"] = (
+        "session=domain-demo; Domain=.keensafe.local; Path=/; Secure; HttpOnly; SameSite=Lax"
+    )
+    return response
+
+
+@app.get("/api/v1/session/cookie-domain/secure")
+def session_cookie_domain_secure():
+    response = JSONResponse(content={"status": "ok"})
+    response.set_cookie(
+        key="session",
+        value="host-only-demo",
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="strict",
+    )
+    return response
+
+
+@app.post("/api/v1/graphql/fragments/vulnerable")
+def graphql_fragments_vulnerable(payload: GraphQLFragmentProbe):
+    operation = payload.query.split("fragment ", 1)[0]
+    operation_depth = operation.count("{")
+    if operation_depth > 3:
+        raise HTTPException(status_code=400, detail="Operation depth sınırı aşıldı.")
+    return {
+        "status": "accepted",
+        "operation_depth": operation_depth,
+        "warning": "Fragment tanımlarının genişletilmiş derinliği ölçülmedi.",
+    }
+
+
+@app.post("/api/v1/graphql/fragments/secure")
+def graphql_fragments_secure(payload: GraphQLFragmentProbe):
+    expanded_depth = payload.query.count("{")
+    if expanded_depth > 3:
+        raise HTTPException(status_code=400, detail="Fragment dahil sorgu derinliği 3 sınırını aşıyor.")
+    return {"status": "accepted", "expanded_depth": expanded_depth}
+
+
+@app.post("/api/v1/ws/rate/vulnerable")
+def websocket_rate_vulnerable(
+    payload: WebSocketRateProbe,
+    authorization: str = Header(..., alias="Authorization"),
+):
+    caller_id = _parse_demo_user_id(authorization)
+    WS_EVENT_COUNTS[caller_id] = WS_EVENT_COUNTS.get(caller_id, 0) + 1
+    return {"status": "accepted", "user_id": caller_id, "count": WS_EVENT_COUNTS[caller_id], "warning": "Mesaj hız limiti uygulanmadı."}
+
+
+@app.post("/api/v1/ws/rate/secure")
+def websocket_rate_secure(
+    payload: WebSocketRateProbe,
+    authorization: str = Header(..., alias="Authorization"),
+):
+    caller_id = _parse_demo_user_id(authorization)
+    count = WS_EVENT_COUNTS.get(caller_id, 0) + 1
+    if count > WS_EVENT_RATE_MAX:
+        raise HTTPException(status_code=429, detail="WebSocket mesaj limiti aşıldı.")
+    WS_EVENT_COUNTS[caller_id] = count
+    return {"status": "accepted", "user_id": caller_id, "count": count}
+
+
+@app.post("/api/v1/webhooks/tenant/vulnerable")
+async def webhook_tenant_vulnerable(
+    request: Request,
+    x_webhook_tenant: int = Header(..., alias="X-Webhook-Tenant"),
+    x_webhook_signature: str = Header(default="", alias="X-Webhook-Signature"),
+):
+    secret = WEBHOOK_TENANT_SECRETS.get(x_webhook_tenant)
+    raw_body = await request.body()
+    expected = "sha256=" + hmac.new((secret or "").encode(), raw_body, hashlib.sha256).hexdigest()
+    if not secret or not x_webhook_signature or not hmac.compare_digest(x_webhook_signature, expected):
+        raise HTTPException(status_code=401, detail="Webhook imzası geçersiz.")
+    body = await _read_json_object(request)
+    return {"status": "accepted", "tenant_id": body.get("tenant_id"), "warning": "İmza tenant'ı ile body tenant'ı eşleştirilmedi."}
+
+
+@app.post("/api/v1/webhooks/tenant/secure")
+async def webhook_tenant_secure(
+    request: Request,
+    x_webhook_tenant: int = Header(..., alias="X-Webhook-Tenant"),
+    x_webhook_signature: str = Header(default="", alias="X-Webhook-Signature"),
+):
+    secret = WEBHOOK_TENANT_SECRETS.get(x_webhook_tenant)
+    raw_body = await request.body()
+    expected = "sha256=" + hmac.new((secret or "").encode(), raw_body, hashlib.sha256).hexdigest()
+    if not secret or not x_webhook_signature or not hmac.compare_digest(x_webhook_signature, expected):
+        raise HTTPException(status_code=401, detail="Webhook imzası geçersiz.")
+    body = await _read_json_object(request)
+    if body.get("tenant_id") != x_webhook_tenant:
+        raise HTTPException(status_code=403, detail="Webhook tenant bilgisi imza tenant'ı ile uyuşmuyor.")
+    return {"status": "accepted", "tenant_id": x_webhook_tenant}
+
+
+@app.post("/api/v1/oauth/device/poll/vulnerable")
+def oauth_device_poll_vulnerable(payload: OAuthDevicePollRequest):
+    if payload.device_code not in OAUTH_DEVICE_CODE_DB:
+        raise HTTPException(status_code=400, detail="Geçersiz device code.")
+    return {"status": "pending", "warning": "Polling interval uygulanmadı."}
+
+
+@app.post("/api/v1/oauth/device/poll/secure")
+def oauth_device_poll_secure(payload: OAuthDevicePollRequest):
+    device = OAUTH_DEVICE_CODE_DB.get(payload.device_code)
+    if not device:
+        raise HTTPException(status_code=400, detail="Geçersiz device code.")
+    now = time.time()
+    if now - device["last_poll_at"] < 5:
+        raise HTTPException(status_code=429, detail="Device authorization polling çok sık.")
+    device["last_poll_at"] = now
+    return {"status": "pending", "interval_seconds": 5}
+
+
+@app.post("/api/v1/saml/response-binding/vulnerable")
+def saml_response_binding_vulnerable(payload: SamlResponseBindingProbe):
+    if not payload.signature_valid:
+        raise HTTPException(status_code=401, detail="SAML imzası geçersiz.")
+    return {"status": "authenticated", "in_response_to": payload.in_response_to, "warning": "Başlatılan AuthnRequest ile eşleştirilmedi."}
+
+
+@app.post("/api/v1/saml/response-binding/secure")
+def saml_response_binding_secure(payload: SamlResponseBindingProbe):
+    request_record = SAML_REQUEST_ID_DB.get(payload.in_response_to)
+    if not payload.signature_valid or request_record is None or request_record:
+        raise HTTPException(status_code=401, detail="SAML response eşleşmiyor veya tekrar kullanıldı.")
+    SAML_REQUEST_ID_DB[payload.in_response_to] = True
+    return {"status": "authenticated", "in_response_to": payload.in_response_to}
+
+
+@app.post("/api/v1/auth/magic-link/vulnerable")
+def magic_link_vulnerable(payload: MagicLinkProbe):
+    token_record = MAGIC_LINK_DB.get(payload.token)
+    if not token_record:
+        raise HTTPException(status_code=401, detail="Geçersiz magic link.")
+    # Vulnerability: token purpose is ignored, so a login link can authorize another action.
+    return {"status": "accepted", "user_id": token_record["user_id"], "action": payload.action, "warning": "Token amacı doğrulanmadı."}
+
+
+@app.post("/api/v1/auth/magic-link/secure")
+def magic_link_secure(payload: MagicLinkProbe):
+    token_record = MAGIC_LINK_DB.get(payload.token)
+    if not token_record or token_record["used"] or token_record["purpose"] != payload.action:
+        raise HTTPException(status_code=401, detail="Magic link bu işlem için geçersiz veya kullanılmış.")
+    token_record["used"] = True
+    return {"status": "accepted", "user_id": token_record["user_id"], "action": payload.action}
+
+
+@app.post("/api/v1/api-keys/environment/vulnerable")
+def api_key_environment_vulnerable(payload: ApiKeyEnvironmentProbe):
+    if payload.api_key not in API_KEY_ENV_BINDINGS:
+        raise HTTPException(status_code=401, detail="Geçersiz API key.")
+    return {"status": "authorized", "environment": payload.environment, "warning": "Key environment binding kontrol edilmedi."}
+
+
+@app.post("/api/v1/api-keys/environment/secure")
+def api_key_environment_secure(payload: ApiKeyEnvironmentProbe):
+    bound_environment = API_KEY_ENV_BINDINGS.get(payload.api_key)
+    if not bound_environment or not hmac.compare_digest(bound_environment, payload.environment):
+        raise HTTPException(status_code=403, detail="API key bu environment için yetkili değil.")
+    return {"status": "authorized", "environment": bound_environment}
+
+
+@app.put("/api/v1/users/{target_id}/password-history/vulnerable")
+def password_history_vulnerable(
+    target_id: int,
+    payload: PasswordHistoryRequest,
+    x_authorization: str = Header(..., alias="X-Authorization"),
+):
+    caller_id = _parse_demo_user_id(x_authorization)
+    if caller_id != target_id or payload.user_id != target_id:
+        raise HTTPException(status_code=403, detail="Yalnızca kendi parolanızı değiştirebilirsiniz.")
+    PASSWORD_HISTORY_DB.setdefault(target_id, []).append(payload.new_password)
+    return {"status": "changed", "warning": "Önceki parolalar yeniden kullanılabilir."}
+
+
+@app.put("/api/v1/users/{target_id}/password-history/secure")
+def password_history_secure(
+    target_id: int,
+    payload: PasswordHistoryRequest,
+    x_authorization: str = Header(..., alias="X-Authorization"),
+):
+    caller_id = _parse_demo_user_id(x_authorization)
+    if caller_id != target_id or payload.user_id != target_id:
+        raise HTTPException(status_code=403, detail="Yalnızca kendi parolanızı değiştirebilirsiniz.")
+    history = PASSWORD_HISTORY_DB.setdefault(target_id, [])
+    if payload.new_password in history:
+        raise HTTPException(status_code=400, detail="Son parolalardan biri yeniden kullanılamaz.")
+    history.append(payload.new_password)
+    PASSWORD_HISTORY_DB[target_id] = history[-5:]
+    return {"status": "changed"}
