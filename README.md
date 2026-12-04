@@ -364,6 +364,56 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `POST /api/v1/outbound/tls/secure`
 - **Description:** This no-network simulator shows an outbound client accepting an invalid certificate when verification is disabled. The secure endpoint rejects invalid certificate status.
 
+### 71. JWT `nbf` Claim Validation Missing
+- **Vulnerable:** `POST /api/v1/jwt/nbf/verify/vulnerable`
+- **Secure:** `POST /api/v1/jwt/nbf/verify/secure`
+- **Description:** The vulnerable verifier accepts a token before its `nbf` time. The secure verifier enforces the not-before claim.
+
+### 72. JWT Maximum Age Not Enforced
+- **Vulnerable:** `POST /api/v1/jwt/max-age/verify/vulnerable`
+- **Secure:** `POST /api/v1/jwt/max-age/verify/secure`
+- **Description:** The vulnerable verifier accepts an old token while its `exp` is still valid. The secure verifier requires `iat` and limits token age to five minutes.
+
+### 73. OIDC Nonce Validation Missing
+- **Vulnerable:** `POST /api/v1/oidc/id-token/vulnerable`
+- **Secure:** `POST /api/v1/oidc/id-token/secure`
+- **Description:** The vulnerable endpoint accepts an ID token without checking its nonce. The secure endpoint validates and consumes the expected demo nonce `oidc-nonce-demo-001` once.
+
+### 74. OAuth Redirect URI Prefix Matching
+- **Vulnerable:** `POST /api/v1/oauth/redirect/validate/vulnerable`
+- **Secure:** `POST /api/v1/oauth/redirect/validate/secure`
+- **Description:** The vulnerable callback validator accepts URI strings that merely start with the trusted URL. The secure endpoint requires an exact allowlist match.
+
+### 75. SAML Assertion Signature Wrapping
+- **Vulnerable:** `POST /api/v1/saml/assertion/vulnerable`
+- **Secure:** `POST /api/v1/saml/assertion/secure`
+- **Description:** The vulnerable simulation authenticates a subject from an assertion different from the signed subject. The secure endpoint binds the signed identity to the assertion.
+
+### 76. WebSocket Message Authorization Missing
+- **Vulnerable:** `POST /api/v1/ws/message/vulnerable`
+- **Secure:** `POST /api/v1/ws/message/secure`
+- **Description:** The vulnerable message handler checks identity but not room ownership or action permissions. The secure handler checks both for every message.
+
+### 77. API Key Scope Not Enforced
+- **Vulnerable:** `POST /api/v1/api-keys/action/vulnerable`
+- **Secure:** `POST /api/v1/api-keys/action/secure`
+- **Description:** The vulnerable endpoint accepts any valid API key for every action. The secure endpoint checks the key's action scopes.
+
+### 78. Cache Poisoning via Unkeyed Header
+- **Vulnerable:** `GET /api/v1/cache/profile/vulnerable`
+- **Secure:** `GET /api/v1/cache/profile/secure`
+- **Description:** The vulnerable cache uses a key that omits `X-Forwarded-Host`, allowing a supplied host to poison the cached profile link. The secure endpoint uses a fixed trusted host.
+
+### 79. HTTP Request Smuggling Framing Ambiguity
+- **Vulnerable:** `POST /api/v1/http/framing/vulnerable`
+- **Secure:** `POST /api/v1/http/framing/secure`
+- **Description:** The simulation accepts conflicting `Content-Length` and `Transfer-Encoding` metadata. The secure endpoint rejects the ambiguous framing; no raw proxy traffic is generated.
+
+### 80. HTTP TRACE Method Enabled
+- **Vulnerable:** `TRACE /api/v1/http/trace/vulnerable`
+- **Secure:** `TRACE /api/v1/http/trace/secure`
+- **Description:** The vulnerable endpoint reflects request headers, which can expose sensitive metadata. The secure endpoint returns HTTP 405.
+
 ---
 
 ## How to Run

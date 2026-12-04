@@ -2572,3 +2572,239 @@ def outbound_tls_secure(payload: OutboundTlsProbe):
     if not payload.certificate_valid:
         raise HTTPException(status_code=502, detail="Uzak TLS sertifikası doğrulanamadı.")
     return {"status": "connected", "host": payload.host, "certificate_valid": True}
+
+
+# Ten additional API security lab scenarios (71-80)
+# ---------------------------------------------------------
+
+class OAuthRedirectUriRequest(BaseModel):
+    redirect_uri: str
+
+
+class SamlAssertionProbe(BaseModel):
+    assertion_subject: str
+    signed_subject: str
+    signature_valid: bool
+
+
+class WebSocketMessageProbe(BaseModel):
+    room_id: int
+    action: str
+
+
+class ApiKeyScopeProbe(BaseModel):
+    api_key: str
+    action: str
+
+
+class HttpFramingProbe(BaseModel):
+    content_length: int
+    transfer_encoding: str
+
+
+EXPECTED_OIDC_NONCE = "oidc-nonce-demo-001"
+OIDC_NONCE_USED = False
+ALLOWED_OAUTH_REDIRECT_URI = "https://client.keensafe.local/callback"
+WEBSOCKET_ROOM_OWNERS = {1: 1, 2: 2}
+API_KEY_SCOPE_MAP = {
+    "readonly-demo-api-key": {"reports:read"},
+    "admin-demo-api-key": {"reports:read", "users:delete"},
+}
+VULNERABLE_CACHE: dict[str, str] = {}
+
+
+@app.post("/api/v1/jwt/nbf/verify/vulnerable")
+def jwt_nbf_vulnerable(payload: TokenRequest):
+    try:
+        claims = jwt.decode(
+            payload.token,
+            WEAK_SECRET,
+            algorithms=["HS256"],
+            options={"verify_nbf": False, "verify_aud": False},
+        )
+        return {"status": "success", "data": claims, "warning": "nbf claim'i denetlenmedi."}
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token.")
+
+
+@app.post("/api/v1/jwt/nbf/verify/secure")
+def jwt_nbf_secure(payload: TokenRequest):
+    try:
+        claims = jwt.decode(payload.token, WEAK_SECRET, algorithms=["HS256"])
+        return {"status": "success", "data": claims}
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz veya henüz geçerli olmayan token.")
+
+
+@app.post("/api/v1/jwt/max-age/verify/vulnerable")
+def jwt_max_age_vulnerable(payload: TokenRequest):
+    try:
+        claims = jwt.decode(payload.token, WEAK_SECRET, algorithms=["HS256"])
+        return {"status": "success", "data": claims, "warning": "Token maksimum yaşı kontrol edilmedi."}
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token.")
+
+
+@app.post("/api/v1/jwt/max-age/verify/secure")
+def jwt_max_age_secure(payload: TokenRequest):
+    try:
+        claims = jwt.decode(
+            payload.token,
+            WEAK_SECRET,
+            algorithms=["HS256"],
+            options={"require": ["iat", "exp"]},
+        )
+        issued_at = claims["iat"]
+        if not isinstance(issued_at, (int, float)) or time.time() - issued_at > 300:
+            raise HTTPException(status_code=401, detail="Token beş dakikadan eski.")
+        return {"status": "success", "data": claims}
+    except HTTPException:
+        raise
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token veya iat claim'i.")
+
+
+@app.post("/api/v1/oidc/id-token/vulnerable")
+def oidc_nonce_vulnerable(payload: TokenRequest):
+    try:
+        claims = jwt.decode(payload.token, WEAK_SECRET, algorithms=["HS256"])
+        return {"status": "authenticated", "sub": claims.get("sub"), "warning": "OIDC nonce doğrulanmadı."}
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz ID token.")
+
+
+@app.post("/api/v1/oidc/id-token/secure")
+def oidc_nonce_secure(payload: TokenRequest):
+    global OIDC_NONCE_USED
+    try:
+        claims = jwt.decode(
+            payload.token,
+            WEAK_SECRET,
+            algorithms=["HS256"],
+            options={"require": ["exp", "sub", "nonce"]},
+        )
+        if (
+            OIDC_NONCE_USED
+            or not isinstance(claims["nonce"], str)
+            or not hmac.compare_digest(claims["nonce"], EXPECTED_OIDC_NONCE)
+        ):
+            raise HTTPException(status_code=401, detail="OIDC nonce eksik, geçersiz veya kullanılmış.")
+        OIDC_NONCE_USED = True
+        return {"status": "authenticated", "sub": claims["sub"]}
+    except HTTPException:
+        raise
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz ID token.")
+
+
+@app.post("/api/v1/oauth/redirect/validate/vulnerable")
+def oauth_redirect_validate_vulnerable(payload: OAuthRedirectUriRequest):
+    if not payload.redirect_uri.startswith(ALLOWED_OAUTH_REDIRECT_URI):
+        raise HTTPException(status_code=400, detail="Redirect URI kabul edilmedi.")
+    return {"status": "accepted", "redirect_uri": payload.redirect_uri, "warning": "Prefix karşılaştırması kullanıldı."}
+
+
+@app.post("/api/v1/oauth/redirect/validate/secure")
+def oauth_redirect_validate_secure(payload: OAuthRedirectUriRequest):
+    if payload.redirect_uri != ALLOWED_OAUTH_REDIRECT_URI:
+        raise HTTPException(status_code=400, detail="Redirect URI allowlist ile eşleşmiyor.")
+    return {"status": "accepted", "redirect_uri": payload.redirect_uri}
+
+
+@app.post("/api/v1/saml/assertion/vulnerable")
+def saml_assertion_vulnerable(payload: SamlAssertionProbe):
+    if not payload.signature_valid:
+        raise HTTPException(status_code=401, detail="SAML imzası geçersiz.")
+    # Vulnerability: the authenticated subject is taken from a different, unsigned assertion.
+    return {"status": "authenticated", "subject": payload.assertion_subject, "warning": "İmzalı subject ile assertion bağlanmadı."}
+
+
+@app.post("/api/v1/saml/assertion/secure")
+def saml_assertion_secure(payload: SamlAssertionProbe):
+    if not payload.signature_valid or payload.assertion_subject != payload.signed_subject:
+        raise HTTPException(status_code=401, detail="İmza ve assertion subject eşleşmiyor.")
+    return {"status": "authenticated", "subject": payload.signed_subject}
+
+
+@app.post("/api/v1/ws/message/vulnerable")
+def websocket_message_vulnerable(
+    payload: WebSocketMessageProbe,
+    authorization: str = Header(..., alias="Authorization"),
+):
+    caller_id = _parse_demo_user_id(authorization)
+    return {
+        "status": "accepted",
+        "actor_id": caller_id,
+        "room_id": payload.room_id,
+        "action": payload.action,
+        "warning": "Mesaj eylemi ve oda yetkisi doğrulanmadı.",
+    }
+
+
+@app.post("/api/v1/ws/message/secure")
+def websocket_message_secure(
+    payload: WebSocketMessageProbe,
+    authorization: str = Header(..., alias="Authorization"),
+):
+    caller_id = _parse_demo_user_id(authorization)
+    if WEBSOCKET_ROOM_OWNERS.get(payload.room_id) != caller_id:
+        raise HTTPException(status_code=403, detail="Bu WebSocket odasına erişim yok.")
+    if payload.action != "read" and USERS_DB[caller_id]["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Bu WebSocket eylemi için yetki yok.")
+    return {"status": "accepted", "actor_id": caller_id, "room_id": payload.room_id, "action": payload.action}
+
+
+@app.post("/api/v1/api-keys/action/vulnerable")
+def api_key_action_vulnerable(payload: ApiKeyScopeProbe):
+    if payload.api_key not in API_KEY_SCOPE_MAP:
+        raise HTTPException(status_code=401, detail="Geçersiz API key.")
+    return {"status": "accepted", "action": payload.action, "warning": "API key scope kontrol edilmedi."}
+
+
+@app.post("/api/v1/api-keys/action/secure")
+def api_key_action_secure(payload: ApiKeyScopeProbe):
+    scopes = API_KEY_SCOPE_MAP.get(payload.api_key)
+    if scopes is None:
+        raise HTTPException(status_code=401, detail="Geçersiz API key.")
+    if payload.action not in scopes:
+        raise HTTPException(status_code=403, detail="API key bu eylem için scope içermiyor.")
+    return {"status": "accepted", "action": payload.action}
+
+
+@app.get("/api/v1/cache/profile/vulnerable")
+def cache_profile_vulnerable(request: Request):
+    cache_key = "/api/v1/cache/profile"
+    if cache_key not in VULNERABLE_CACHE:
+        host = request.headers.get("x-forwarded-host", "api.keensafe.local")
+        VULNERABLE_CACHE[cache_key] = f"https://{host}/profile"
+    return {"status": "cached", "profile_link": VULNERABLE_CACHE[cache_key]}
+
+
+@app.get("/api/v1/cache/profile/secure")
+def cache_profile_secure():
+    return {"status": "cached", "profile_link": "https://api.keensafe.local/profile"}
+
+
+@app.post("/api/v1/http/framing/vulnerable")
+def http_framing_vulnerable(payload: HttpFramingProbe):
+    if payload.content_length < 0 or not payload.transfer_encoding:
+        raise HTTPException(status_code=400, detail="Framing bilgisi eksik.")
+    # Simulates a front-end/back-end parser disagreement without opening a raw HTTP socket.
+    return {"status": "accepted", "content_length": payload.content_length, "transfer_encoding": payload.transfer_encoding, "warning": "Çelişen framing bilgileri kabul edildi."}
+
+
+@app.post("/api/v1/http/framing/secure")
+def http_framing_secure(payload: HttpFramingProbe):
+    if payload.content_length >= 0 and payload.transfer_encoding.strip():
+        raise HTTPException(status_code=400, detail="Content-Length ve Transfer-Encoding birlikte kullanılamaz.")
+    return {"status": "accepted"}
+
+
+@app.api_route("/api/v1/http/trace/vulnerable", methods=["TRACE"])
+def http_trace_vulnerable(request: Request):
+    return {"method": "TRACE", "echoed_headers": dict(request.headers), "warning": "TRACE isteği yansıtıldı."}
+
+
+@app.api_route("/api/v1/http/trace/secure", methods=["TRACE"])
+def http_trace_secure():
+    raise HTTPException(status_code=405, detail="TRACE metodu devre dışı.")
