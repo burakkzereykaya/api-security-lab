@@ -1984,3 +1984,176 @@ def method_override_secure(
     if USERS_DB[caller_id]["role"] != "admin":
         raise HTTPException(status_code=403, detail="Admin yetkisi gerektirir.")
     return {"status": "processed", "record_id": payload.record_id}
+
+
+# Five additional API security lab scenarios (51-55)
+# ---------------------------------------------------------
+
+class OAuthStateCallbackRequest(BaseModel):
+    authorization_code: str
+    state: Optional[str] = None
+
+
+class SessionLoginRequest(BaseModel):
+    username: str
+    password: str
+    session_id: Optional[str] = None
+
+
+class PasswordPolicyRequest(BaseModel):
+    password: str
+
+
+class EmailChangeOwnershipRequest(BaseModel):
+    new_email: str
+    verification_code: Optional[str] = None
+
+
+class ApiKeyRotationRequest(BaseModel):
+    user_id: int
+    current_key: str
+    new_key: str
+
+
+EXPECTED_OAUTH_STATE = "oauth-state-demo-001"
+OAUTH_STATE_USED = False
+SESSION_LOGIN_PASSWORDS = {"admin": "admin-demo-password", "burak": "burak-demo-password"}
+EMAIL_OWNERSHIP_CODE = "email-verify-demo-002"
+EMAIL_OWNERSHIP_STATE_DEFAULTS = {
+    2: {"code": EMAIL_OWNERSHIP_CODE, "used": False},
+}
+EMAIL_OWNERSHIP_STATE = copy.deepcopy(EMAIL_OWNERSHIP_STATE_DEFAULTS)
+EMAILS_BY_USER_DEFAULTS = {1: "admin@keensafe.local", 2: "burak@keensafe.local"}
+EMAILS_BY_USER = copy.deepcopy(EMAILS_BY_USER_DEFAULTS)
+API_KEY_STORE_DEFAULTS = {2: {"burak-api-key-v1"}}
+API_KEY_STORE = copy.deepcopy(API_KEY_STORE_DEFAULTS)
+
+
+@app.post("/api/v1/oauth/callback/vulnerable")
+def oauth_callback_vulnerable(payload: OAuthStateCallbackRequest):
+    # Vulnerability: authorization response is accepted without binding it to a client state value.
+    return {
+        "status": "accepted",
+        "access_token": f"vuln_access_for_{payload.authorization_code}",
+        "warning": "OAuth state doğrulanmadı.",
+    }
+
+
+@app.post("/api/v1/oauth/callback/secure")
+def oauth_callback_secure(payload: OAuthStateCallbackRequest):
+    global OAUTH_STATE_USED
+    if (
+        OAUTH_STATE_USED
+        or not payload.state
+        or not hmac.compare_digest(payload.state, EXPECTED_OAUTH_STATE)
+    ):
+        raise HTTPException(status_code=401, detail="Eksik veya geçersiz OAuth state.")
+    OAUTH_STATE_USED = True
+    return {
+        "status": "accepted",
+        "access_token": f"secure_access_for_{payload.authorization_code}",
+        "message": "OAuth state doğrulandı.",
+    }
+
+
+@app.post("/api/v1/auth/session/login/vulnerable")
+def session_login_vulnerable(payload: SessionLoginRequest):
+    user = next((row for row in USERS_DB.values() if row["username"] == payload.username), None)
+    if not user or SESSION_LOGIN_PASSWORDS.get(payload.username) != payload.password:
+        raise HTTPException(status_code=401, detail="Geçersiz kullanıcı.")
+    # Vulnerability: a caller-supplied pre-authentication session ID survives login.
+    session_id = payload.session_id or secrets.token_urlsafe(16)
+    return {"status": "authenticated", "user_id": user["id"], "session_id": session_id}
+
+
+@app.post("/api/v1/auth/session/login/secure")
+def session_login_secure(payload: SessionLoginRequest):
+    user = next((row for row in USERS_DB.values() if row["username"] == payload.username), None)
+    if not user or SESSION_LOGIN_PASSWORDS.get(payload.username) != payload.password:
+        raise HTTPException(status_code=401, detail="Geçersiz kullanıcı.")
+    # Rotate the session identifier after authentication; ignore any supplied pre-auth ID.
+    return {
+        "status": "authenticated",
+        "user_id": user["id"],
+        "session_id": secrets.token_urlsafe(32),
+        "message": "Oturum kimliği yenilendi.",
+    }
+
+
+@app.post("/api/v1/auth/password-policy/vulnerable")
+def password_policy_vulnerable(payload: PasswordPolicyRequest):
+    if not payload.password:
+        raise HTTPException(status_code=400, detail="Parola boş olamaz.")
+    return {"status": "accepted", "warning": "Parola gücü veya uzunluğu denetlenmedi."}
+
+
+@app.post("/api/v1/auth/password-policy/secure")
+def password_policy_secure(payload: PasswordPolicyRequest):
+    password = payload.password
+    meets_policy = (
+        len(password) >= 12
+        and any(char.islower() for char in password)
+        and any(char.isupper() for char in password)
+        and any(char.isdigit() for char in password)
+        and any(not char.isalnum() for char in password)
+    )
+    if not meets_policy or password.lower() in {"password123!", "qwerty123456!"}:
+        raise HTTPException(status_code=400, detail="Parola en az 12 karakter ve karmaşık olmalıdır.")
+    return {"status": "accepted", "message": "Parola politikası karşılandı."}
+
+
+@app.put("/api/v1/users/{target_id}/email/ownership/vulnerable")
+def email_ownership_vulnerable(
+    target_id: int,
+    payload: EmailChangeOwnershipRequest,
+    x_authorization: str = Header(..., alias="X-Authorization"),
+):
+    caller_id = _parse_demo_user_id(x_authorization)
+    if caller_id != target_id:
+        raise HTTPException(status_code=403, detail="Yalnızca kendi e-postanızı değiştirebilirsiniz.")
+    EMAILS_BY_USER[target_id] = payload.new_email
+    return {"status": "updated", "email": payload.new_email, "warning": "Yeni e-posta sahipliği doğrulanmadı."}
+
+
+@app.put("/api/v1/users/{target_id}/email/ownership/secure")
+def email_ownership_secure(
+    target_id: int,
+    payload: EmailChangeOwnershipRequest,
+    x_authorization: str = Header(..., alias="X-Authorization"),
+):
+    caller_id = _parse_demo_user_id(x_authorization)
+    if caller_id != target_id:
+        raise HTTPException(status_code=403, detail="Yalnızca kendi e-postanızı değiştirebilirsiniz.")
+    ownership_state = EMAIL_OWNERSHIP_STATE.get(target_id)
+    if (
+        not ownership_state
+        or ownership_state["used"]
+        or not payload.verification_code
+        or not hmac.compare_digest(payload.verification_code, ownership_state["code"])
+    ):
+        raise HTTPException(status_code=403, detail="Yeni e-posta adresinin sahipliği doğrulanamadı.")
+    ownership_state["used"] = True
+    EMAILS_BY_USER[target_id] = payload.new_email
+    return {"status": "updated", "email": payload.new_email, "message": "E-posta sahipliği doğrulandı."}
+
+
+@app.post("/api/v1/auth/api-key/rotate/vulnerable")
+def api_key_rotate_vulnerable(payload: ApiKeyRotationRequest):
+    active_keys = API_KEY_STORE.get(payload.user_id)
+    if not active_keys or payload.current_key not in active_keys:
+        raise HTTPException(status_code=401, detail="Geçersiz mevcut API key.")
+    # Vulnerability: the old credential remains active after rotation.
+    active_keys.add(payload.new_key)
+    return {"status": "rotated", "active_keys": sorted(active_keys), "warning": "Eski key iptal edilmedi."}
+
+
+@app.post("/api/v1/auth/api-key/rotate/secure")
+def api_key_rotate_secure(payload: ApiKeyRotationRequest):
+    active_keys = API_KEY_STORE.get(payload.user_id)
+    if not active_keys or payload.current_key not in active_keys:
+        raise HTTPException(status_code=401, detail="Geçersiz mevcut API key.")
+    if not payload.new_key.strip() or payload.new_key == payload.current_key:
+        raise HTTPException(status_code=400, detail="Yeni API key boş olamaz ve mevcut key'den farklı olmalıdır.")
+    # Replace the old key atomically so it cannot be used after rotation.
+    API_KEY_STORE[payload.user_id] = {payload.new_key}
+    return {"status": "rotated", "active_keys": [payload.new_key], "message": "Eski key iptal edildi."}

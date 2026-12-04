@@ -264,6 +264,31 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `POST /api/v1/admin/records/secure`
 - **Description:** The vulnerable endpoint honors `X-HTTP-Method-Override: DELETE` without checking admin authorization. The secure endpoint rejects override headers and checks the caller's role.
 
+### 51. OAuth `state` Validation Missing
+- **Vulnerable:** `POST /api/v1/oauth/callback/vulnerable`
+- **Secure:** `POST /api/v1/oauth/callback/secure`
+- **Description:** The vulnerable callback accepts an authorization response without checking its state value. The secure endpoint requires the matching demo state `oauth-state-demo-001`.
+
+### 52. Session Fixation
+- **Vulnerable:** `POST /api/v1/auth/session/login/vulnerable`
+- **Secure:** `POST /api/v1/auth/session/login/secure`
+- **Description:** The vulnerable login preserves a caller-supplied pre-authentication session ID. The secure endpoint rotates the session ID after checking credentials.
+
+### 53. Weak Password Policy
+- **Vulnerable:** `POST /api/v1/auth/password-policy/vulnerable`
+- **Secure:** `POST /api/v1/auth/password-policy/secure`
+- **Description:** The vulnerable validator accepts trivial passwords. The secure validator requires at least 12 characters with mixed case, a digit, and a symbol.
+
+### 54. Email Ownership Verification Missing
+- **Vulnerable:** `PUT /api/v1/users/{target_id}/email/ownership/vulnerable`
+- **Secure:** `PUT /api/v1/users/{target_id}/email/ownership/secure`
+- **Description:** The vulnerable endpoint changes the signed-in user's email without proving control of the new address. The secure endpoint requires demo code `email-verify-demo-002`.
+
+### 55. Old API Key Remains Valid After Rotation
+- **Vulnerable:** `POST /api/v1/auth/api-key/rotate/vulnerable`
+- **Secure:** `POST /api/v1/auth/api-key/rotate/secure`
+- **Description:** The vulnerable rotation adds a new key but leaves the old key active. The secure endpoint replaces the active key set and invalidates the old key.
+
 ---
 
 ## How to Run
