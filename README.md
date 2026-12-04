@@ -614,6 +614,56 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `POST /api/v1/oidc/authorized-party/secure`
 - **Description:** The vulnerable demonstration accepts a multi-audience ID token without matching its authorized-party claim to the client. The secure route validates `azp` for multiple audiences.
 
+### 121. Password Reset OTP Brute Force
+- **Vulnerable:** `POST /api/v1/auth/reset/otp/vulnerable`
+- **Secure:** `POST /api/v1/auth/reset/otp/secure`
+- **Description:** The vulnerable endpoint permits unlimited verification code guesses. The secure endpoint locks the demo challenge after three failed attempts. Demo code for `burak@keensafe.local`: `482910`.
+
+### 122. GraphQL Persisted Query Hash Mismatch
+- **Vulnerable:** `POST /api/v1/graphql/persisted-query/vulnerable`
+- **Secure:** `POST /api/v1/graphql/persisted-query/secure`
+- **Description:** The vulnerable endpoint trusts an allowlisted query hash but executes the separately supplied query text. The secure endpoint hashes the supplied text and requires an exact allowlist match.
+
+### 123. OAuth PKCE `plain` Method Accepted
+- **Vulnerable:** `POST /api/v1/oauth/pkce-method/vulnerable`
+- **Secure:** `POST /api/v1/oauth/pkce-method/secure`
+- **Description:** The vulnerable endpoint accepts a verifier sent in clear as a `plain` challenge. The secure endpoint requires the `S256` challenge method. Demo codes: `pkce-plain-demo` and `pkce-s256-demo`.
+
+### 124. SAML Assertion Time Conditions Ignored
+- **Vulnerable:** `POST /api/v1/saml/conditions/vulnerable`
+- **Secure:** `POST /api/v1/saml/conditions/secure`
+- **Description:** The vulnerable route checks only the signature flag and accepts expired or not-yet-valid assertions. The secure route validates `NotBefore` and `NotOnOrAfter` against the current time.
+
+### 125. WebAuthn Origin Validation Missing
+- **Vulnerable:** `POST /api/v1/auth/webauthn/origin/vulnerable`
+- **Secure:** `POST /api/v1/auth/webauthn/origin/secure`
+- **Description:** The vulnerable route accepts a valid-signature assertion without checking its origin or challenge. The secure route requires the registered origin and challenge.
+
+### 126. Payment Refund State Transition Not Enforced
+- **Vulnerable:** `POST /api/v1/payments/refund/vulnerable`
+- **Secure:** `POST /api/v1/payments/refund/secure`
+- **Description:** The vulnerable endpoint permits repeated refunds because it does not update or check payment state. The secure endpoint allows a refund only while the payment is captured. Demo payment: `payment-refund-demo` for user `2`.
+
+### 127. OAuth Refresh Token Sender Binding Missing
+- **Vulnerable:** `POST /api/v1/oauth/refresh-sender/vulnerable`
+- **Secure:** `POST /api/v1/oauth/refresh-sender/secure`
+- **Description:** The vulnerable endpoint accepts a stolen refresh token without proof from its bound client key. The secure endpoint checks the key thumbprint. Demo token: `refresh-sender-demo`; thumbprint: `device-key-thumbprint-demo`.
+
+### 128. Uploaded File MIME and Content Mismatch
+- **Vulnerable:** `POST /api/v1/uploads/content-type/vulnerable`
+- **Secure:** `POST /api/v1/uploads/content-type/secure`
+- **Description:** The vulnerable route trusts the declared MIME type. The secure route checks the filename extension and the uploaded file signature against the declared type.
+
+### 129. Sensitive Image Metadata Not Removed
+- **Vulnerable:** `POST /api/v1/images/metadata/vulnerable`
+- **Secure:** `POST /api/v1/images/metadata/secure`
+- **Description:** The vulnerable route retains GPS and camera serial metadata. The secure route removes these sensitive fields while preserving basic image dimensions.
+
+### 130. Fast Unsalted Password Hash
+- **Vulnerable:** `POST /api/v1/auth/password-hash/vulnerable`
+- **Secure:** `POST /api/v1/auth/password-hash/secure`
+- **Description:** The vulnerable route stores a fast, unsalted SHA-256 digest. The secure route uses PBKDF2-HMAC-SHA256 with a per-password random salt.
+
 ---
 
 ## How to Run

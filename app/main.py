@@ -30,6 +30,7 @@ import html
 from typing import Optional
 from typing import Any
 from datetime import datetime, timezone
+import binascii
 
 app = FastAPI(
     title="KeenSafe API Security Lab - REST Services",
@@ -2754,6 +2755,60 @@ class OIDCAuthorizedPartyProbe(BaseModel):
     azp: Optional[str] = None
 
 
+class ResetOtpAttemptProbe(BaseModel):
+    email: str
+    code: str
+
+
+class PersistedQueryProbe(BaseModel):
+    query_hash: str
+    query: str
+
+
+class PkceMethodProbe(BaseModel):
+    code: str
+    code_verifier: str
+
+
+class SamlConditionsProbe(BaseModel):
+    subject: str
+    not_before: int
+    not_on_or_after: int
+    signature_valid: bool
+
+
+class WebAuthnOriginProbe(BaseModel):
+    challenge: str
+    origin: str
+    signature_valid: bool
+
+
+class RefundProbe(BaseModel):
+    payment_id: str
+    amount: float
+
+
+class RefreshSenderProbe(BaseModel):
+    refresh_token: str
+    key_thumbprint: str
+
+
+class UploadContentProbe(BaseModel):
+    filename: str
+    declared_mime: str
+    content_base64: str
+
+
+class ImageMetadataProbe(BaseModel):
+    asset_id: str
+    metadata: dict[str, Any]
+
+
+class PasswordEnrollmentProbe(BaseModel):
+    username: str
+    password: str
+
+
 EXPECTED_OIDC_NONCE = "oidc-nonce-demo-001"
 OIDC_NONCE_USED = False
 ALLOWED_OAUTH_REDIRECT_URI = "https://client.keensafe.local/callback"
@@ -2826,6 +2881,37 @@ SESSION_TOKEN_DEFAULTS = {
 }
 SESSION_TOKEN_DB = copy.deepcopy(SESSION_TOKEN_DEFAULTS)
 OIDC_EXPECTED_CLIENT_ID = "keensafe-web"
+RESET_OTP_DEFAULTS = {
+    "burak@keensafe.local": {"code": "482910", "failed_attempts": 0, "locked": False},
+}
+RESET_OTP_DB = copy.deepcopy(RESET_OTP_DEFAULTS)
+PERSISTED_QUERY_SAFE_TEXT = "query { viewer { id } }"
+PERSISTED_QUERY_SAFE_HASH = hashlib.sha256(PERSISTED_QUERY_SAFE_TEXT.encode()).hexdigest()
+PERSISTED_QUERY_ALLOWLIST = {PERSISTED_QUERY_SAFE_HASH: PERSISTED_QUERY_SAFE_TEXT}
+PKCE_S256_VERIFIER = "strong-verifier-demo"
+PKCE_S256_CHALLENGE = base64.urlsafe_b64encode(
+    hashlib.sha256(PKCE_S256_VERIFIER.encode()).digest()
+).rstrip(b"=").decode()
+PKCE_CODE_DEFAULTS = {
+    "pkce-plain-demo": {"challenge": "captured-verifier-demo", "method": "plain"},
+    "pkce-s256-demo": {"challenge": PKCE_S256_CHALLENGE, "method": "S256"},
+}
+PKCE_CODE_DB = copy.deepcopy(PKCE_CODE_DEFAULTS)
+WEBAUTHN_EXPECTED_ORIGIN = "https://keensafe.local"
+WEBAUTHN_EXPECTED_CHALLENGE = "webauthn-challenge-demo-001"
+PAYMENT_REFUND_DEFAULTS = {
+    "payment-refund-demo": {"user_id": 2, "captured_amount": 100.0, "state": "captured"},
+}
+PAYMENT_REFUND_DB = copy.deepcopy(PAYMENT_REFUND_DEFAULTS)
+REFRESH_SENDER_DEFAULTS = {
+    "refresh-sender-demo": {"user_id": 2, "key_thumbprint": "device-key-thumbprint-demo", "active": True},
+}
+REFRESH_SENDER_DB = copy.deepcopy(REFRESH_SENDER_DEFAULTS)
+UPLOAD_MIME_SIGNATURES = {
+    "image/png": {"extension": ".png", "signature": b"\x89PNG\r\n\x1a\n"},
+    "image/jpeg": {"extension": ".jpg", "signature": b"\xff\xd8\xff"},
+}
+PASSWORD_HASH_DB: dict[str, str] = {}
 
 
 @app.post("/api/v1/auth/mfa/login/vulnerable")
@@ -3859,3 +3945,216 @@ def oidc_authorized_party_secure(payload: OIDCAuthorizedPartyProbe):
     ):
         raise HTTPException(status_code=401, detail="ID token azp claim'i istemciyle eşleşmiyor.")
     return {"status": "authenticated", "subject": payload.subject, "azp": payload.client_id}
+
+
+@app.post("/api/v1/auth/reset/otp/vulnerable")
+def reset_otp_vulnerable(payload: ResetOtpAttemptProbe):
+    record = RESET_OTP_DB.get(payload.email.lower())
+    if not record or payload.code != record["code"]:
+        raise HTTPException(status_code=400, detail="Doğrulama kodu geçersiz.")
+    return {"status": "verified", "email": payload.email.lower(), "warning": "Deneme sayısı sınırlandırılmadı."}
+
+
+@app.post("/api/v1/auth/reset/otp/secure")
+def reset_otp_secure(payload: ResetOtpAttemptProbe):
+    record = RESET_OTP_DB.get(payload.email.lower())
+    if not record:
+        raise HTTPException(status_code=400, detail="Doğrulama kodu geçersiz.")
+    if record["locked"] or record["failed_attempts"] >= 3:
+        raise HTTPException(status_code=429, detail="Çok fazla kod denemesi.")
+    if payload.code != record["code"]:
+        record["failed_attempts"] += 1
+        if record["failed_attempts"] >= 3:
+            record["locked"] = True
+        raise HTTPException(status_code=400, detail="Doğrulama kodu geçersiz.")
+    return {"status": "verified", "email": payload.email.lower()}
+
+
+@app.post("/api/v1/graphql/persisted-query/vulnerable")
+def persisted_query_vulnerable(payload: PersistedQueryProbe):
+    if payload.query_hash not in PERSISTED_QUERY_ALLOWLIST:
+        raise HTTPException(status_code=400, detail="Persisted query bulunamadı.")
+    return {"status": "executed", "query": payload.query, "warning": "Query içeriği kayıtlı hash ile karşılaştırılmadı."}
+
+
+@app.post("/api/v1/graphql/persisted-query/secure")
+def persisted_query_secure(payload: PersistedQueryProbe):
+    actual_hash = hashlib.sha256(payload.query.encode()).hexdigest()
+    if actual_hash != payload.query_hash or payload.query_hash not in PERSISTED_QUERY_ALLOWLIST:
+        raise HTTPException(status_code=400, detail="Query kayıtlı içerikle eşleşmiyor.")
+    return {"status": "executed", "query": PERSISTED_QUERY_ALLOWLIST[payload.query_hash]}
+
+
+@app.post("/api/v1/oauth/pkce-method/vulnerable")
+def oauth_pkce_method_vulnerable(payload: PkceMethodProbe):
+    record = PKCE_CODE_DB.get(payload.code)
+    if not record:
+        raise HTTPException(status_code=400, detail="Authorization code geçersiz.")
+    if record["method"] == "plain":
+        calculated = payload.code_verifier
+    else:
+        calculated = base64.urlsafe_b64encode(
+            hashlib.sha256(payload.code_verifier.encode()).digest()
+        ).rstrip(b"=").decode()
+    if not hmac.compare_digest(calculated, record["challenge"]):
+        raise HTTPException(status_code=401, detail="PKCE verifier eşleşmiyor.")
+    return {"status": "exchanged", "warning": "plain challenge yöntemi kabul edildi."}
+
+
+@app.post("/api/v1/oauth/pkce-method/secure")
+def oauth_pkce_method_secure(payload: PkceMethodProbe):
+    record = PKCE_CODE_DB.get(payload.code)
+    if not record or record["method"] != "S256":
+        raise HTTPException(status_code=401, detail="Yalnızca S256 PKCE challenge kabul edilir.")
+    calculated = base64.urlsafe_b64encode(
+        hashlib.sha256(payload.code_verifier.encode()).digest()
+    ).rstrip(b"=").decode()
+    if not hmac.compare_digest(calculated, record["challenge"]):
+        raise HTTPException(status_code=401, detail="PKCE verifier eşleşmiyor.")
+    return {"status": "exchanged"}
+
+
+@app.post("/api/v1/saml/conditions/vulnerable")
+def saml_conditions_vulnerable(payload: SamlConditionsProbe):
+    if not payload.signature_valid:
+        raise HTTPException(status_code=401, detail="SAML imzası geçersiz.")
+    return {"status": "authenticated", "subject": payload.subject, "warning": "Assertion zaman koşulları denetlenmedi."}
+
+
+@app.post("/api/v1/saml/conditions/secure")
+def saml_conditions_secure(payload: SamlConditionsProbe):
+    now = int(time.time())
+    if (
+        not payload.signature_valid
+        or now < payload.not_before
+        or now >= payload.not_on_or_after
+    ):
+        raise HTTPException(status_code=401, detail="SAML assertion geçersiz veya zaman penceresi dışında.")
+    return {"status": "authenticated", "subject": payload.subject}
+
+
+@app.post("/api/v1/auth/webauthn/origin/vulnerable")
+def webauthn_origin_vulnerable(payload: WebAuthnOriginProbe):
+    if not payload.signature_valid:
+        raise HTTPException(status_code=401, detail="WebAuthn assertion imzası geçersiz.")
+    return {"status": "verified", "warning": "Origin ve challenge doğrulanmadı."}
+
+
+@app.post("/api/v1/auth/webauthn/origin/secure")
+def webauthn_origin_secure(payload: WebAuthnOriginProbe):
+    if (
+        not payload.signature_valid
+        or payload.origin != WEBAUTHN_EXPECTED_ORIGIN
+        or payload.challenge != WEBAUTHN_EXPECTED_CHALLENGE
+    ):
+        raise HTTPException(status_code=401, detail="WebAuthn origin veya challenge geçersiz.")
+    return {"status": "verified", "origin": WEBAUTHN_EXPECTED_ORIGIN}
+
+
+@app.post("/api/v1/payments/refund/vulnerable")
+def payment_refund_vulnerable(
+    payload: RefundProbe,
+    authorization: str = Header(..., alias="Authorization"),
+):
+    user_id = _parse_demo_user_id(authorization)
+    record = PAYMENT_REFUND_DB.get(payload.payment_id)
+    if not record or record["user_id"] != user_id:
+        raise HTTPException(status_code=404, detail="Ödeme bulunamadı.")
+    if payload.amount <= 0 or payload.amount > record["captured_amount"]:
+        raise HTTPException(status_code=400, detail="İade tutarı geçersiz.")
+    return {"status": "refunded", "payment_id": payload.payment_id, "amount": payload.amount, "warning": "Ödeme durumu geçişi doğrulanmadı."}
+
+
+@app.post("/api/v1/payments/refund/secure")
+def payment_refund_secure(
+    payload: RefundProbe,
+    authorization: str = Header(..., alias="Authorization"),
+):
+    user_id = _parse_demo_user_id(authorization)
+    record = PAYMENT_REFUND_DB.get(payload.payment_id)
+    if not record or record["user_id"] != user_id:
+        raise HTTPException(status_code=404, detail="Ödeme bulunamadı.")
+    if payload.amount <= 0 or payload.amount > record["captured_amount"]:
+        raise HTTPException(status_code=400, detail="İade tutarı geçersiz.")
+    if record["state"] != "captured":
+        raise HTTPException(status_code=409, detail="Ödeme daha önce iade edilmiş veya kapatılmış.")
+    record["state"] = "refunded"
+    return {"status": "refunded", "payment_id": payload.payment_id, "amount": payload.amount}
+
+
+@app.post("/api/v1/oauth/refresh-sender/vulnerable")
+def oauth_refresh_sender_vulnerable(payload: RefreshSenderProbe):
+    record = REFRESH_SENDER_DB.get(payload.refresh_token)
+    if not record or not record["active"]:
+        raise HTTPException(status_code=401, detail="Refresh token geçersiz.")
+    return {"status": "refreshed", "user_id": record["user_id"], "warning": "İstemci anahtarı doğrulanmadı."}
+
+
+@app.post("/api/v1/oauth/refresh-sender/secure")
+def oauth_refresh_sender_secure(payload: RefreshSenderProbe):
+    record = REFRESH_SENDER_DB.get(payload.refresh_token)
+    if (
+        not record
+        or not record["active"]
+        or not hmac.compare_digest(record["key_thumbprint"], payload.key_thumbprint)
+    ):
+        raise HTTPException(status_code=401, detail="Refresh token bağlı istemci anahtarıyla eşleşmiyor.")
+    return {"status": "refreshed", "user_id": record["user_id"]}
+
+
+@app.post("/api/v1/uploads/content-type/vulnerable")
+def upload_content_type_vulnerable(payload: UploadContentProbe):
+    if payload.declared_mime not in UPLOAD_MIME_SIGNATURES:
+        raise HTTPException(status_code=415, detail="Dosya türü desteklenmiyor.")
+    try:
+        base64.b64decode(payload.content_base64, validate=True)
+    except (ValueError, binascii.Error):
+        raise HTTPException(status_code=400, detail="Dosya içeriği geçersiz.")
+    return {"status": "accepted", "filename": payload.filename, "mime_type": payload.declared_mime, "warning": "İçerik imzası kontrol edilmedi."}
+
+
+@app.post("/api/v1/uploads/content-type/secure")
+def upload_content_type_secure(payload: UploadContentProbe):
+    spec = UPLOAD_MIME_SIGNATURES.get(payload.declared_mime)
+    if not spec or not payload.filename.lower().endswith(spec["extension"]):
+        raise HTTPException(status_code=415, detail="Dosya uzantısı ve MIME türü uyuşmuyor.")
+    try:
+        raw_content = base64.b64decode(payload.content_base64, validate=True)
+    except (ValueError, binascii.Error):
+        raise HTTPException(status_code=400, detail="Dosya içeriği geçersiz.")
+    if not raw_content.startswith(spec["signature"]):
+        raise HTTPException(status_code=415, detail="Dosya içeriği bildirilen MIME türüyle uyuşmuyor.")
+    return {"status": "accepted", "filename": payload.filename, "mime_type": payload.declared_mime}
+
+
+@app.post("/api/v1/images/metadata/vulnerable")
+def image_metadata_vulnerable(payload: ImageMetadataProbe):
+    return {"status": "stored", "asset_id": payload.asset_id, "metadata": payload.metadata, "warning": "Konum ve cihaz metadata'sı temizlenmedi."}
+
+
+@app.post("/api/v1/images/metadata/secure")
+def image_metadata_secure(payload: ImageMetadataProbe):
+    sensitive_keys = {"gpslatitude", "gpslongitude", "gps_latitude", "gps_longitude", "cameraserialnumber", "device_serial"}
+    safe_metadata = {
+        key: value
+        for key, value in payload.metadata.items()
+        if key.lower() not in sensitive_keys
+    }
+    return {"status": "stored", "asset_id": payload.asset_id, "metadata": safe_metadata}
+
+
+@app.post("/api/v1/auth/password-hash/vulnerable")
+def password_hash_vulnerable(payload: PasswordEnrollmentProbe):
+    password_hash = hashlib.sha256(payload.password.encode()).hexdigest()
+    PASSWORD_HASH_DB[payload.username] = password_hash
+    return {"status": "stored", "username": payload.username, "password_hash": password_hash, "warning": "Hızlı, saltsız hash kullanıldı."}
+
+
+@app.post("/api/v1/auth/password-hash/secure")
+def password_hash_secure(payload: PasswordEnrollmentProbe):
+    salt = secrets.token_bytes(16)
+    iterations = 120_000
+    digest = hashlib.pbkdf2_hmac("sha256", payload.password.encode(), salt, iterations)
+    password_hash = f"pbkdf2_sha256${iterations}${salt.hex()}${digest.hex()}"
+    PASSWORD_HASH_DB[payload.username] = password_hash
+    return {"status": "stored", "username": payload.username, "password_hash": password_hash}
