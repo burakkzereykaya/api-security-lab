@@ -314,6 +314,56 @@ This repository contains an intentionally vulnerable API ecosystem developed fro
 - **Secure:** `POST /api/v1/graphql/batch/secure`
 - **Description:** The vulnerable endpoint accepts arbitrarily large query batches. The secure endpoint limits each batch to 10 queries; the lab simulates resolver fan-out without running database queries.
 
+### 61. NoSQL Operator Injection
+- **Vulnerable:** `POST /api/v1/auth/nosql-login/vulnerable`
+- **Secure:** `POST /api/v1/auth/nosql-login/secure`
+- **Description:** A client-supplied `$ne` operator alters the vulnerable login filter. The secure endpoint only accepts a plain-text password value.
+
+### 62. LDAP Filter Injection
+- **Vulnerable:** `POST /api/v1/auth/directory-login/vulnerable`
+- **Secure:** `POST /api/v1/auth/directory-login/secure`
+- **Description:** The vulnerable directory-login simulation lets wildcard and filter characters change the lookup. The secure endpoint rejects LDAP filter metacharacters before matching credentials.
+
+### 63. XPath Injection
+- **Vulnerable:** `POST /api/v1/auth/xpath-login/vulnerable`
+- **Secure:** `POST /api/v1/auth/xpath-login/secure`
+- **Description:** The vulnerable XML-login simulation allows quote characters to alter the XPath predicate. The secure endpoint rejects XPath syntax in the username.
+
+### 64. XML Entity Expansion Denial of Service
+- **Vulnerable:** `POST /api/v1/xml/entity-expansion/vulnerable`
+- **Secure:** `POST /api/v1/xml/entity-expansion/secure`
+- **Description:** The vulnerable simulator accepts DTD entity declarations and reports their potential expansion. The secure endpoint rejects DTD/entity declarations without expanding them.
+
+### 65. Missing Request Body Size Limit
+- **Vulnerable:** `POST /api/v1/requests/body-size/vulnerable`
+- **Secure:** `POST /api/v1/requests/body-size/secure`
+- **Description:** The vulnerable endpoint accepts any request body size. The secure endpoint rejects bodies over 64 KiB with HTTP 413.
+
+### 66. Missing Session Cookie Security Attributes
+- **Vulnerable:** `GET /api/v1/session/cookie/vulnerable`
+- **Secure:** `GET /api/v1/session/cookie/secure`
+- **Description:** The vulnerable response omits `HttpOnly`, `Secure`, and `SameSite` cookie attributes. The secure response sets all three.
+
+### 67. JWT `kid` Path Traversal
+- **Vulnerable:** `POST /api/v1/jwt/kid/verify/vulnerable`
+- **Secure:** `POST /api/v1/jwt/kid/verify/secure`
+- **Description:** The vulnerable verifier resolves an untrusted `kid` through a simulated path-based key map. The secure verifier accepts only `primary.key`; no filesystem access occurs in the lab.
+
+### 68. Inventory Overselling
+- **Vulnerable:** `POST /api/v1/inventory/reserve/vulnerable`
+- **Secure:** `POST /api/v1/inventory/reserve/secure`
+- **Description:** The vulnerable endpoint reserves more units than the available stock. The secure endpoint rejects quantities that exceed inventory.
+
+### 69. MFA Code Not Bound to User
+- **Vulnerable:** `POST /api/v1/auth/mfa/verify-binding/vulnerable`
+- **Secure:** `POST /api/v1/auth/mfa/verify-binding/secure`
+- **Description:** The vulnerable endpoint accepts a valid MFA code for any requested user ID. The secure endpoint checks that the code belongs to that user.
+
+### 70. TLS Certificate Validation Disabled
+- **Vulnerable:** `POST /api/v1/outbound/tls/vulnerable`
+- **Secure:** `POST /api/v1/outbound/tls/secure`
+- **Description:** This no-network simulator shows an outbound client accepting an invalid certificate when verification is disabled. The secure endpoint rejects invalid certificate status.
+
 ---
 
 ## How to Run

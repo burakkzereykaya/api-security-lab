@@ -19,6 +19,7 @@ import random
 import secrets
 import xml.etree.ElementTree as ET
 import hashlib
+import posixpath
 import copy
 import hmac
 import json
@@ -2324,3 +2325,250 @@ def graphql_batch_secure(payload: GraphQLBatchRequest):
     if not 1 <= len(payload.queries) <= 10:
         raise HTTPException(status_code=413, detail="Batch başına en fazla 10 sorgu gönderilebilir.")
     return {"status": "accepted", "query_count": len(payload.queries)}
+
+
+# Ten additional API security lab scenarios (61-70)
+# ---------------------------------------------------------
+
+class NoSQLLoginRequest(BaseModel):
+    username: str
+    password: Any
+
+
+class DirectoryLoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class XmlExpansionRequest(BaseModel):
+    document: str
+
+
+class InventoryReservationRequest(BaseModel):
+    user_id: int
+    quantity: int
+
+
+class MfaUserCodeRequest(BaseModel):
+    user_id: int
+    code: str
+
+
+class OutboundTlsProbe(BaseModel):
+    host: str
+    certificate_valid: bool
+
+
+NOSQL_DEMO_USERS = {"admin": "admin-demo-password", "burak": "burak-demo-password"}
+DIRECTORY_DEMO_USERS = {"admin": "admin-demo-password", "burak": "burak-demo-password"}
+XPATH_DEMO_USERS = {"admin": "admin-demo-password", "burak": "burak-demo-password"}
+
+JWT_KID_DEMO_SECRET = "keensafe-kid-path-demo-secret"
+JWT_KID_PATH_KEYS = {
+    "keys/primary.key": WEAK_SECRET,
+    "internal-signing.key": JWT_KID_DEMO_SECRET,
+}
+
+INVENTORY_STOCK_DEFAULT = 5
+INVENTORY_STOCK = INVENTORY_STOCK_DEFAULT
+MFA_CODE_USER_BINDINGS = {"mfa-demo-code-123456": 2}
+
+
+@app.post("/api/v1/auth/nosql-login/vulnerable")
+def nosql_login_vulnerable(payload: NoSQLLoginRequest):
+    stored_password = NOSQL_DEMO_USERS.get(payload.username)
+    if stored_password is None:
+        raise HTTPException(status_code=401, detail="Geçersiz kullanıcı veya parola.")
+    # Simulates an unsafe document query: a client-supplied $ne operator alters the filter.
+    if isinstance(payload.password, dict) and "$ne" in payload.password:
+        if stored_password != payload.password["$ne"]:
+            return {"status": "authenticated", "username": payload.username, "warning": "NoSQL operatörü filtreye işlendi."}
+    elif payload.password == stored_password:
+        return {"status": "authenticated", "username": payload.username}
+    raise HTTPException(status_code=401, detail="Geçersiz kullanıcı veya parola.")
+
+
+@app.post("/api/v1/auth/nosql-login/secure")
+def nosql_login_secure(payload: NoSQLLoginRequest):
+    if not isinstance(payload.password, str):
+        raise HTTPException(status_code=401, detail="Parola metin olmalıdır.")
+    if NOSQL_DEMO_USERS.get(payload.username) != payload.password:
+        raise HTTPException(status_code=401, detail="Geçersiz kullanıcı veya parola.")
+    return {"status": "authenticated", "username": payload.username}
+
+
+@app.post("/api/v1/auth/directory-login/vulnerable")
+def directory_login_vulnerable(payload: DirectoryLoginRequest):
+    # Simulates unsafe LDAP filter concatenation where wildcard syntax changes the search.
+    if any(char in payload.username for char in "*()"):
+        return {"status": "authenticated", "username": "admin", "warning": "LDAP filtresi girdiden etkilendi."}
+    if DIRECTORY_DEMO_USERS.get(payload.username) == payload.password:
+        return {"status": "authenticated", "username": payload.username}
+    raise HTTPException(status_code=401, detail="Geçersiz kullanıcı veya parola.")
+
+
+@app.post("/api/v1/auth/directory-login/secure")
+def directory_login_secure(payload: DirectoryLoginRequest):
+    if any(char in payload.username for char in "*()\\\x00"):
+        raise HTTPException(status_code=401, detail="Geçersiz kullanıcı veya parola.")
+    if DIRECTORY_DEMO_USERS.get(payload.username) != payload.password:
+        raise HTTPException(status_code=401, detail="Geçersiz kullanıcı veya parola.")
+    return {"status": "authenticated", "username": payload.username}
+
+
+@app.post("/api/v1/auth/xpath-login/vulnerable")
+def xpath_login_vulnerable(payload: DirectoryLoginRequest):
+    # Simulates an XPath predicate built from raw input; quote injection can make it true.
+    if "' or '1'='1" in payload.username.lower():
+        return {"status": "authenticated", "username": "admin", "warning": "XPath koşulu girdiden etkilendi."}
+    if XPATH_DEMO_USERS.get(payload.username) == payload.password:
+        return {"status": "authenticated", "username": payload.username}
+    raise HTTPException(status_code=401, detail="Geçersiz kullanıcı veya parola.")
+
+
+@app.post("/api/v1/auth/xpath-login/secure")
+def xpath_login_secure(payload: DirectoryLoginRequest):
+    if any(char in payload.username for char in "'\"()"):
+        raise HTTPException(status_code=401, detail="Geçersiz kullanıcı veya parola.")
+    if XPATH_DEMO_USERS.get(payload.username) != payload.password:
+        raise HTTPException(status_code=401, detail="Geçersiz kullanıcı veya parola.")
+    return {"status": "authenticated", "username": payload.username}
+
+
+@app.post("/api/v1/xml/entity-expansion/vulnerable")
+def xml_expansion_vulnerable(payload: XmlExpansionRequest):
+    # Do not expand entities in this lab simulation; report the potential amplification only.
+    declaration_count = payload.document.upper().count("<!ENTITY")
+    expansion_estimate = 2 ** min(declaration_count, 30)
+    return {
+        "status": "accepted",
+        "entity_declarations": declaration_count,
+        "estimated_expansion_factor": expansion_estimate,
+        "warning": "DTD entity expansion için kaynak sınırı uygulanmadı.",
+    }
+
+
+@app.post("/api/v1/xml/entity-expansion/secure")
+def xml_expansion_secure(payload: XmlExpansionRequest):
+    normalized = payload.document.upper()
+    if "<!DOCTYPE" in normalized or "<!ENTITY" in normalized:
+        raise HTTPException(status_code=400, detail="DTD ve entity tanımları kabul edilmiyor.")
+    return {"status": "accepted", "message": "DTD/entity expansion devre dışı."}
+
+
+@app.post("/api/v1/requests/body-size/vulnerable")
+async def body_size_vulnerable(request: Request):
+    raw_body = await request.body()
+    return {"status": "accepted", "body_bytes": len(raw_body), "warning": "İstek gövdesi boyutu sınırlandırılmadı."}
+
+
+@app.post("/api/v1/requests/body-size/secure")
+async def body_size_secure(request: Request):
+    raw_body = await request.body()
+    if len(raw_body) > 65536:
+        raise HTTPException(status_code=413, detail="İstek gövdesi 64 KiB sınırını aşıyor.")
+    return {"status": "accepted", "body_bytes": len(raw_body)}
+
+
+@app.get("/api/v1/session/cookie/vulnerable")
+def session_cookie_vulnerable():
+    response = JSONResponse(content={"status": "ok"})
+    response.headers["Set-Cookie"] = "session=demo-session; Path=/"
+    return response
+
+
+@app.get("/api/v1/session/cookie/secure")
+def session_cookie_secure():
+    response = JSONResponse(content={"status": "ok"})
+    response.set_cookie(
+        key="session",
+        value="demo-session",
+        path="/",
+        httponly=True,
+        secure=True,
+        samesite="strict",
+    )
+    return response
+
+
+@app.post("/api/v1/jwt/kid/verify/vulnerable")
+def jwt_kid_vulnerable(payload: TokenRequest):
+    try:
+        header = jwt.get_unverified_header(payload.token)
+        # Simulates a path-based key resolver, but maps only to in-memory demo keys.
+        resolved_path = posixpath.normpath(posixpath.join("keys", str(header.get("kid", ""))))
+        key = JWT_KID_PATH_KEYS.get(resolved_path)
+        if not key:
+            raise jwt.InvalidTokenError("Unknown key id")
+        claims = jwt.decode(payload.token, key, algorithms=["HS256"])
+        return {"status": "success", "data": claims, "warning": "kid yolu allowlist olmadan çözümlendi."}
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token veya key id.")
+
+
+@app.post("/api/v1/jwt/kid/verify/secure")
+def jwt_kid_secure(payload: TokenRequest):
+    try:
+        header = jwt.get_unverified_header(payload.token)
+        if header.get("kid") != "primary.key":
+            raise HTTPException(status_code=401, detail="İzin verilmeyen key id.")
+        claims = jwt.decode(payload.token, WEAK_SECRET, algorithms=["HS256"])
+        return {"status": "success", "data": claims}
+    except HTTPException:
+        raise
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token.")
+
+
+@app.post("/api/v1/inventory/reserve/vulnerable")
+def inventory_reserve_vulnerable(payload: InventoryReservationRequest):
+    global INVENTORY_STOCK
+    if payload.quantity < 1:
+        raise HTTPException(status_code=400, detail="quantity pozitif olmalıdır.")
+    # Vulnerability: requested quantity is never compared with the available stock.
+    INVENTORY_STOCK -= payload.quantity
+    return {"status": "reserved", "quantity": payload.quantity, "remaining_stock": INVENTORY_STOCK}
+
+
+@app.post("/api/v1/inventory/reserve/secure")
+def inventory_reserve_secure(payload: InventoryReservationRequest):
+    global INVENTORY_STOCK
+    if payload.quantity < 1:
+        raise HTTPException(status_code=400, detail="quantity pozitif olmalıdır.")
+    if payload.quantity > INVENTORY_STOCK:
+        raise HTTPException(status_code=409, detail="İstenen miktar stokta yok.")
+    INVENTORY_STOCK -= payload.quantity
+    return {"status": "reserved", "quantity": payload.quantity, "remaining_stock": INVENTORY_STOCK}
+
+
+@app.post("/api/v1/auth/mfa/verify-binding/vulnerable")
+def mfa_binding_vulnerable(payload: MfaUserCodeRequest):
+    if payload.code not in MFA_CODE_USER_BINDINGS:
+        raise HTTPException(status_code=401, detail="Geçersiz MFA kodu.")
+    # Vulnerability: valid code is accepted without checking which user it belongs to.
+    return {"status": "authenticated", "user_id": payload.user_id, "warning": "MFA kodu kullanıcıya bağlanmadı."}
+
+
+@app.post("/api/v1/auth/mfa/verify-binding/secure")
+def mfa_binding_secure(payload: MfaUserCodeRequest):
+    if MFA_CODE_USER_BINDINGS.get(payload.code) != payload.user_id:
+        raise HTTPException(status_code=401, detail="MFA kodu bu kullanıcıya ait değil.")
+    return {"status": "authenticated", "user_id": payload.user_id}
+
+
+@app.post("/api/v1/outbound/tls/vulnerable")
+def outbound_tls_vulnerable(payload: OutboundTlsProbe):
+    # Lab simulation only: an outbound client configured with verify=False accepts any certificate.
+    return {
+        "status": "connected",
+        "host": payload.host,
+        "certificate_valid": payload.certificate_valid,
+        "warning": "TLS sertifika doğrulaması yapılmadı.",
+    }
+
+
+@app.post("/api/v1/outbound/tls/secure")
+def outbound_tls_secure(payload: OutboundTlsProbe):
+    if not payload.certificate_valid:
+        raise HTTPException(status_code=502, detail="Uzak TLS sertifikası doğrulanamadı.")
+    return {"status": "connected", "host": payload.host, "certificate_valid": True}
